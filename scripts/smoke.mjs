@@ -21,7 +21,8 @@ const input = await new Promise((resolve, reject) => {
   };
   process.stdin.on('data', listener);
 });
-const { base = 'http://127.0.0.1:4173', hostKey = 'local-party-host', origin } = input;
+const { base = 'http://127.0.0.1:4173', hostKey = 'local-party-host', origin, mode = 'classic' } = input;
+assert.ok(['classic', 'chaos'].includes(mode));
 const phrase = 'synthetic party ' + randomUUID();
 const q = value => '"' + String(value).replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n').replaceAll('\r', '\\r') + '"';
 async function request(method, pathname, body, token, expected = 200) {
@@ -40,7 +41,7 @@ async function request(method, pathname, body, token, expected = 200) {
   assert.equal(status,expected,`${method} ${pathname}: ${status}, ${typeof data === 'object' ? data.error?.message || 'unexpected response' : text.slice(0,160)}`);
   return data;
 }
-const host = await request('POST','/api/rooms',{hostKey,name:'Smoke host',title:'Verification party (synthetic)',passphrase:phrase,rules:{maxSteals:3,finalSwap:true}},null,201);
+const host = await request('POST','/api/rooms',{hostKey,name:'Smoke host',title:'Verification party (synthetic)',passphrase:phrase,rules:{maxSteals:3,finalSwap:mode === 'classic',finishMode:mode}},null,201);
 const path = '/api/rooms/'+host.roomId;
 const sessions=[host];
 for (const name of ['Smoke guest A','Smoke guest B']) sessions.push(await request('POST',path+'/join',{name,passphrase:phrase},null,201));
@@ -92,15 +93,50 @@ await act(host,'resume');
 await act(first,'open',{giftId:board.gifts.find(g=>!g.opened).id});
 board=await state(host);
 await act(byId[board.activePlayerId],'open',{giftId:board.gifts.find(g=>!g.opened).id});
-board=await state(host);assert.equal(board.phase,'final');
-await act(byId[board.activePlayerId],'pass');
+board=await state(host);
+let chaosMoves = 0;
+if (mode === 'chaos') {
+  assert.equal(board.phase,'chaos');
+  // Recovery works during Chaos too, without resetting counters or turns.
+  const restored = await request('POST',path+'/recover-host',{hostKey,passphrase:phrase,requestId:randomUUID()});
+  assert.deepEqual(restored.state.gifts,board.gifts);
+  Object.assign(host,restored);
+  await act(byId[board.activePlayerId],'pass',{}, {status:409});
+  let lastMove;
+  while (board.phase === 'chaos') {
+    assert.ok(chaosMoves++ < 20, 'Chaos must make finite progress');
+    const target = board.gifts.find(g => !g.locked && g.ownerId !== board.activePlayerId);
+    assert.ok(target);
+    const previous = board;
+    lastMove = { player: byId[board.activePlayerId], giftId: target.id };
+    await act(lastMove.player,'steal',{giftId:target.id});
+    board = await state(host);
+    assert.equal(board.gifts.reduce((sum,g)=>sum+g.stealCount,0),previous.gifts.reduce((sum,g)=>sum+g.stealCount,0)+2);
+    assert.equal(new Set(board.gifts.map(g=>g.ownerId)).size,3);
+    // Giver identities intentionally become visible in the final results.
+    // Locked gifts must retain ownership and counters across that transition.
+    for (const locked of previous.gifts.filter(g=>g.locked)) {
+      const current = board.gifts.find(g=>g.id===locked.id);
+      assert.equal(current.ownerId,locked.ownerId);
+      assert.equal(current.stealCount,locked.stealCount);
+      assert.equal(current.locked,true);
+    }
+  }
+  assert.ok(board.gifts.filter(g=>!g.locked).length < 2);
+  await act(host,'undo');
+  assert.equal((await state(host)).phase,'chaos');
+  await act(lastMove.player,'steal',{giftId:lastMove.giftId});
+} else {
+  assert.equal(board.phase,'final');
+  await act(byId[board.activePlayerId],'pass');
+  await act(host,'undo');
+  board=await state(host);assert.equal(board.phase,'final');
+  await act(byId[board.activePlayerId],'pass');
+}
 board=await state(host);assert.equal(board.phase,'finished');assert.equal(new Set(board.results.map(r=>r.winnerId)).size,3);
-await act(host,'undo');
-board=await state(host);assert.equal(board.phase,'final');
-await act(byId[board.activePlayerId],'pass');
 const recovered=await act(host,'recover',{playerId:sessions[1].playerId});
 await request('GET',path,null,sessions[1].token,401);
 await request('GET',path,null,recovered.recoveryToken);
 const csv=await request('GET',path+'/export',null,host.token);
 assert.ok(csv.includes('Synthetic gift 2'));
-console.log(JSON.stringify({ok:true,roomId:host.roomId,checks:['create and join','passphrase and session access','concealed gifts','host authorization','atomic revisions','duplicate retry','steal chain','host recovery during play','host recovery retry','guest sessions preserved','pause and resume','final round','undo','session rotation','CSV results'],players:3,phase:'finished'}));
+console.log(JSON.stringify({ok:true,roomId:host.roomId,mode,chaosMoves,checks:['create and join','passphrase and session access','concealed gifts','host authorization','atomic revisions','duplicate retry','steal chain','host recovery during play','host recovery retry','guest sessions preserved','pause and resume',mode === 'chaos' ? 'Chaos swaps, locks and termination' : 'final round','undo','session rotation','CSV results'],players:3,phase:'finished'}));

@@ -13,7 +13,7 @@ Vanilla ES modules in the browser. Node 18+ local dev server. A bundled Cloudfla
 
 ## HTTP API (JSON, no sensitive values in URLs)
 - `GET /api/health` -> `{ok:true}`.
-- `POST /api/rooms` body `{hostKey,title,name,passphrase,rules:{maxSteals,finalSwap}}` -> `{roomId,token,playerId,state}`. Host is also a player. Title 1..80; names 1..32; passphrase 8..128. Host key required outside local development; fail closed when not configured in production.
+- `POST /api/rooms` body `{hostKey,title,name,passphrase,rules:{maxSteals,finalSwap,finishMode?}}` -> `{roomId,token,playerId,state}`. `finishMode` is `classic` (default, including legacy rooms) or `chaos`. Chaos overrides the classic final swap and normalizes `finalSwap:false`. Host is also a player. Title 1..80; names 1..32; passphrase 8..128. Host key required outside local development; fail closed when not configured in production.
 - `POST /api/rooms/:id/join` body `{name,passphrase}` -> same session response. Joining allowed only in lobby; reject duplicate names rather than allowing impersonation.
 - `POST /api/rooms/:id/recover-host` body `{hostKey,passphrase,requestId}` -> same session response, no bearer token needed. Requires the configured organizer key and room codeword. Atomically rotates only the original host's credential, increments the revision, and preserves gameplay, guest sessions, and expiration. Works in every phase and on existing rooms. CAS retries retain simultaneous guest moves. A bounded request history makes retries idempotent and rejects superseded recovery requests. Rate limit per IP; never store raw credentials.
 - `GET /api/rooms/:id` with `Authorization: Bearer TOKEN` -> `{state}`.
@@ -33,9 +33,9 @@ Engine stores game fields and `history` (human-readable event objects `{id,text,
 Public state:
 ```
 {
- id,title,phase:'lobby'|'playing'|'final'|'finished',paused,
+ id,title,phase:'lobby'|'playing'|'final'|'chaos'|'finished',paused,
  hostId,myId,isHost,version,
- rules:{maxSteals:3,finalSwap:true},
+ rules:{maxSteals:3,finalSwap:true,finishMode:'classic'},
  players:[{id,name,giftSubmitted,heldGiftId:null,turnNumber:null}],
  gifts:[{id,opened,ownerId:null,stealCount:0,locked:false,title:null,description:null,url:null,imageUrl:null,submittedBy:null}],
  myGift:null|{id,title,description,url,imageUrl},
@@ -49,11 +49,13 @@ Public state:
 ## Rules and correctness
 2..50 players; one gift each to start. Host starts and freezes roster/submissions. Shuffle once. First player opens. A player can open an unopened gift or steal an opened, unlocked gift they do not own; cannot steal back the immediately stolen gift. Displaced player acts next. Opening ends the steal chain and advances the regular turn. Track regular turn index independently of active player. Max steals configurable 1..5 (default 3), gift locks on reaching limit. Optional final phase lets first player decline or directly swap their owned gift for an unlocked other gift; honor lock on their own gift too; no new steal chain; then finish. If final swap cannot happen, finish. Host pause prevents player actions. Host may act for active player with asPlayerId; guest may not. Undo last gameplay action restores previous state without decrementing server revision; revealed gifts must never become secret again (remember revealed IDs so previously seen details stay visible). Lobby edits/joins not undoable. Finished early supports unclaimed results. Disallow any arbitrary state writes.
 
+Chaos finish: after the regular round, enter `chaos` only if at least two opened, owned, unlocked gifts remain. Select the first eligible holder in original turn order. `steal` swaps two unlocked gifts and increments BOTH steal counts; advance circularly after the active player, skipping locked holders. Earlier regular steals count toward the cap. Clear the regular `blockedGiftId` restriction in Chaos so later reverse swaps remain legal and finite. No `pass` or `open` in Chaos. Finish with fewer than two unlocked gifts. Host proxies, pause/resume/end, undo, API revision checks and recovery apply unchanged. Persist the Chaos cursor using `turnIndex`, which existing undo snapshots include. Legacy games without `finishMode` remain classic. No database migration is needed for the JSON room payload.
+
 ## Security and persistence
 Passphrases salted and hashed with WebCrypto PBKDF2. High-entropy tokens generated server-side, only hashes stored. Persist room state, version, auth and bounded deduplication request IDs in one CAS record. Validate version inside write; reject stale updates. Rate limit join/create attempts with persistent counters (global and room/IP as suitable) and bounded request sizes. Avoid logging secrets. Gift text rendered as text; only http(s) URLs permitted (no embedded user credentials). Never send internal room/auth record to browser. Expire sessions/rooms with documented retention, e.g. 90 days. Host key stored only in env/config ignored locally.
 
 ## Practice mode
-Browser-only sandbox labelled Practice, using the shared engine imported at `./game.mjs`. Seed 5 named players and example gifts locally; host can act on each turn. Does not call backend or use host key; clear Reset practice control. Real rooms always use API.
+Browser-only sandbox labelled Practice, using the shared engine imported at `./game.mjs`. Seed 5 named players and example gifts locally; host can act on each turn. Classic uses `#practice`; Chaos uses `#practice-chaos`, with separate saved progress. Reset retains the selected mode. Does not call backend or use host key; clear Reset practice control. Real rooms always use API.
 
 ## Acceptance
 Tests for turn chains, final swap, limits, host authorization, hidden gifts, stale/repeated actions, session recovery, persistence restart. Browser check lobby, submission, board and mobile layout. New public GitHub repository with full source and deployment guide; frontend published via GitHub Pages if available, backend deployed through available Cloudflare hosting. No credentials in source or commits.

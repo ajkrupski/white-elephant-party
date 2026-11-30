@@ -6,10 +6,12 @@ const notifications = document.querySelector('#notifications');
 const API_BASE = String(window.__API_BASE__ || '').replace(/\/$/, '');
 const SESSION_PREFIX = 'white-elephant:session:';
 const PRACTICE_KEY = 'white-elephant:practice:v1';
+const CHAOS_PRACTICE_KEY = 'white-elephant:practice-chaos:v1';
 let state = null;
 let session = null;
 let roomId = null;
 let practice = false;
+let practiceMode = 'classic';
 let practiceGame = null;
 let entryMode = 'join';
 let error = '';
@@ -23,7 +25,7 @@ let modalLastFocus;
 let modalCallback;
 let recoverValue = '';
 let hostRecoveryRequestId = null;
-let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', finalSwap: true }, hostRecovery: {}, gift: {} };
+let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', ending: 'classic' }, hostRecovery: {}, gift: {} };
 let giftDraftRoom = null;
 
 const paths = {
@@ -64,7 +66,10 @@ function present() { return '<div class="present" aria-hidden="true"><span class
 function elephant() { return '<svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true"><path d="M10 29c0-12 9-21 23-21 14 0 23 9 23 22v16c0 10-12 13-18 6l6-6c2 3 5 2 5-2v-9h-7v23H31V43H21v15H10V29Z"/><path d="M28 17c-9 0-13 8-10 15 2 6 7 10 13 9V17h-3Z" fill="var(--paper)" opacity=".45"/><circle cx="43" cy="25" r="2.2" fill="var(--paper)"/></svg>'; }
 function value(form, field, fallback = '') { return escape(drafts[form]?.[field] ?? fallback); }
 function disabled(condition) { return condition ? ' disabled' : ''; }
-function isGame() { return state && ['playing', 'final'].includes(state.phase); }
+function isGame() { return state && ['playing', 'final', 'chaos'].includes(state.phase); }
+function isChaosFinish() { return state?.rules.finishMode === 'chaos'; }
+function endingLabel() { return isChaosFinish() ? 'Chaos finish' : state?.rules.finalSwap ? 'Classic final swap' : 'No final swap'; }
+function practiceStorageKey() { return practiceMode === 'chaos' ? CHAOS_PRACTICE_KEY : PRACTICE_KEY; }
 function activeActor() { return practice || (state?.isHost && hostActing) ? state?.activePlayerId : state?.myId; }
 function canAct() { return !!(isGame() && !state.paused && activeActor() === state.activePlayerId && !busy && connection !== 'offline'); }
 function inviteUrl(id = roomId) { return `${location.origin}${location.pathname}${location.search}#room=${encodeURIComponent(id)}`; }
@@ -91,7 +96,7 @@ function entryForm() {
   if (isHostRecovery) {
     form = `<form id="host-recovery-form" data-form="hostRecovery"><label class="field"><span>Party code or invitation link</span><input name="room" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${value('hostRecovery','room',roomId || drafts.join.room || '')}" placeholder="Paste the code or link"></label><label class="field"><span>Host access key</span><input name="hostKey" type="password" required autocomplete="off" placeholder="Your private organizer key" value="${value('hostRecovery','hostKey')}"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required maxlength="128" autocomplete="off" placeholder="The codeword for this party" value="${value('hostRecovery','passphrase')}"></label><p class="form-intro">Your game, gifts and guests stay as they are. Your previous host browser will be signed out.</p><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Restoring your seat…' : 'Restore host access'}${icon('key')}</button><p class="entry-footer">${icon('lock')} Keep your host access key private.</p></form><button class="text-button recovery-toggle" data-action="entry-create">Hosting a new party instead?</button>`;
   } else if (isCreate) {
-    form = `<form id="create-form" data-form="create"><label class="field"><span>Party name</span><input name="title" required maxlength="80" autocomplete="off" value="${value('create','title')}" placeholder="The team gift swap"></label><label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('create','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" value="${value('create','passphrase')}"><small>Share this privately with your guests.</small></label><div class="field-row"><label class="field"><span>Steals before a gift locks</span><select name="maxSteals">${[1,2,3,4,5].map(n=>`<option value="${n}" ${String(drafts.create.maxSteals) === String(n) ? 'selected' : ''}>${n} ${n === 1 ? 'steal' : 'steals'}</option>`).join('')}</select></label><label class="field"><span>Host access key</span><input type="password" name="hostKey" autocomplete="off" placeholder="Your organizer key" value="${value('create','hostKey')}"></label></div><label class="checkbox-row"><input type="checkbox" name="finalSwap" ${drafts.create.finalSwap !== false ? 'checked' : ''}> Give the first player a final swap</label><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Getting things ready…' : 'Create your party'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} Guests won’t need the host access key.</p></form>`;
+    form = `<form id="create-form" data-form="create"><label class="field"><span>Party name</span><input name="title" required maxlength="80" autocomplete="off" value="${value('create','title')}" placeholder="The team gift swap"></label><label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('create','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" value="${value('create','passphrase')}"><small>Share this privately with your guests.</small></label><div class="field-row"><label class="field"><span>Steals before a gift locks</span><select name="maxSteals">${[1,2,3,4,5].map(n=>`<option value="${n}" ${String(drafts.create.maxSteals) === String(n) ? 'selected' : ''}>${n} ${n === 1 ? 'steal' : 'steals'}</option>`).join('')}</select></label><label class="field"><span>Host access key</span><input type="password" name="hostKey" autocomplete="off" placeholder="Your organizer key" value="${value('create','hostKey')}"></label></div><label class="field"><span>How should the party end?</span><select name="ending" aria-describedby="ending-help"><option value="classic" ${drafts.create.ending === 'classic' ? 'selected' : ''}>Classic final swap</option><option value="chaos" ${drafts.create.ending === 'chaos' ? 'selected' : ''}>Chaos finish</option><option value="none" ${drafts.create.ending === 'none' ? 'selected' : ''}>No final swap</option></select><small id="ending-help">Classic gives the first player one last choice. Chaos keeps everyone with an unlocked gift swapping until fewer than two remain.</small></label><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Getting things ready…' : 'Create your party'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} Guests won’t need the host access key.</p></form>`;
   } else {
     form = `<form id="join-form" data-form="join"><label class="field"><span>Party code or invitation link</span><input name="room" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${value('join','room',roomId || '')}" placeholder="Paste the code or link"></label>${isRecovery ? `<label class="field"><span>Recovery key</span><input name="recovery" type="password" required autocomplete="off" value="${value('join','recovery')}" placeholder="Paste your private recovery key"></label>` : `<label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('join','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required maxlength="128" autocomplete="off" value="${value('join','passphrase')}" placeholder="The secret your host shared"></label>`}<button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Finding your seat…' : isRecovery ? 'Rejoin your party' : 'Let me in'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} A private party. No guest accounts needed.</p></form><button class="text-button recovery-toggle" data-action="${isRecovery ? 'entry-join' : 'entry-recover'}">${isRecovery ? 'Joining for the first time?' : 'Already joined? Use a recovery key'}</button>`;
   }
@@ -99,18 +104,27 @@ function entryForm() {
 }
 
 function renderWelcome() {
-  return `${header()}<main id="main" class="welcome"><section class="hero"><div class="hero-copy"><p class="eyebrow">A LITTLE MYSTERY. A LITTLE MISCHIEF.</p><h1>Good gifts.<br>Even better<br><em>company.</em></h1><p class="hero-intro">Bring a gift. Steal a favorite. Make some memories—wherever everyone is.</p><button class="btn btn-secondary" data-action="practice">${icon('play')} Take a practice round ${icon('arrow')}</button><p class="hero-feature">${icon('leaf')} Free to play · Made for your people</p><div class="hero-art" aria-hidden="true">${present()}${present()}${present()}<span class="sparkle">✳</span><span class="sparkle">✦</span></div></div>${entryForm()}</section><section class="how-it-works" aria-label="How it works"><div class="how-step"><span class="step-number">01</span><div><h3>Bring something good.</h3><p>Add your gift before the party. We’ll keep it under wraps until its big moment.</p></div></div><div class="how-step"><span class="step-number">02</span><div><h3>Unwrap. Or make a steal.</h3><p>Take turns opening a mystery or claiming a gift that caught your eye.</p></div></div><div class="how-step"><span class="step-number">03</span><div><h3>Everyone leaves with a gift.</h3><p>We’ll show who sends what to whom. You bring the laughs.</p></div></div></section></main>${footer()}`;
+  return `${header()}<main id="main" class="welcome"><section class="hero"><div class="hero-copy"><p class="eyebrow">A LITTLE MYSTERY. A LITTLE MISCHIEF.</p><h1>Good gifts.<br>Even better<br><em>company.</em></h1><p class="hero-intro">Bring a gift. Steal a favorite. Make some memories—wherever everyone is.</p><div class="practice-options"><button class="btn btn-secondary" data-action="practice">${icon('play')} Take a practice round ${icon('arrow')}</button><button class="text-button" data-action="practice-chaos">Try a Chaos finish</button></div><p class="hero-feature">${icon('leaf')} Free to play · Made for your people</p><div class="hero-art" aria-hidden="true">${present()}${present()}${present()}<span class="sparkle">✳</span><span class="sparkle">✦</span></div></div>${entryForm()}</section><section class="how-it-works" aria-label="How it works"><div class="how-step"><span class="step-number">01</span><div><h3>Bring something good.</h3><p>Add your gift before the party. We’ll keep it under wraps until its big moment.</p></div></div><div class="how-step"><span class="step-number">02</span><div><h3>Unwrap. Or make a steal.</h3><p>Take turns opening a mystery or claiming a gift that caught your eye.</p></div></div><div class="how-step"><span class="step-number">03</span><div><h3>Everyone leaves with a gift.</h3><p>We’ll show who sends what to whom. You bring the laughs.</p></div></div></section></main>${footer()}`;
 }
 
 function footer() { return '<footer class="site-footer"><span>A little friendly competition. A whole lot of holiday spirit.</span><span>Made for gathering, even from afar.</span></footer>'; }
 
+function participantNote(player) {
+  if (state.phase === 'lobby') return player.giftSubmitted ? `${icon('check')} Gift is ready` : 'Choosing a gift…';
+  if (player.id === state.activePlayerId) return state.phase === 'chaos' ? 'Up next · must swap' : 'Up next · your moment';
+  const held = state.gifts.find(g=>g.ownerId === player.id);
+  if (state.phase === 'chaos' && held?.locked) return `${icon('lock')} Finished · gift locked`;
+  return player.heldGiftId ? escape(giftName(player.heldGiftId)) : 'Waiting for a gift';
+}
+
 function participantPanel() {
   const people = state.phase === 'lobby' ? state.players : [...state.players].sort((a,b)=>(a.turnNumber || 999) - (b.turnNumber || 999));
-  return `<section class="panel people-panel"><div class="panel-title"><h2>${state.phase === 'lobby' ? 'The guest list' : 'Around the table'}</h2><span class="badge">${people.length}</span></div><ul class="roster">${people.map((p,i)=>`<li class="person ${p.id === state.activePlayerId ? 'active' : ''}"><span class="avatar c${i%5}">${escape(initials(p.name))}</span><div class="person-main"><p class="person-name" title="${escape(p.name)}">${escape(p.name)}${p.id === state.myId ? ' <span class="muted">(you)</span>' : ''}</p><p class="person-note">${state.phase === 'lobby' ? (p.giftSubmitted ? `${icon('check')} Gift is ready` : 'Choosing a gift…') : p.id === state.activePlayerId ? 'Up next · your moment' : p.heldGiftId ? escape(giftName(p.heldGiftId)) : 'Waiting for a gift'}${p.id === state.hostId ? ' · Host' : ''}</p></div>${state.isHost && p.id !== state.hostId && !practice ? `<span class="person-actions"><button class="icon-button" data-action="recover" data-id="${escape(p.id)}" title="Help ${escape(p.name)} rejoin" aria-label="Help ${escape(p.name)} rejoin">${icon('key')}</button>${state.phase === 'lobby' ? `<button class="icon-button" data-action="remove" data-id="${escape(p.id)}" title="Remove ${escape(p.name)}" aria-label="Remove ${escape(p.name)}">${icon('close')}</button>` : ''}</span>` : `<span class="person-end">${state.phase === 'lobby' ? p.giftSubmitted ? icon('check') : '—' : p.turnNumber ? `#${p.turnNumber}` : ''}</span>`}</li>`).join('')}</ul></section>`;
+  return `<section class="panel people-panel"><div class="panel-title"><h2>${state.phase === 'lobby' ? 'The guest list' : 'Around the table'}</h2><span class="badge">${people.length}</span></div><ul class="roster">${people.map((p,i)=>`<li class="person ${p.id === state.activePlayerId ? 'active' : ''}"><span class="avatar c${i%5}">${escape(initials(p.name))}</span><div class="person-main"><p class="person-name" title="${escape(p.name)}">${escape(p.name)}${p.id === state.myId ? ' <span class="muted">(you)</span>' : ''}</p><p class="person-note">${participantNote(p)}${p.id === state.hostId ? ' · Host' : ''}</p></div>${state.isHost && p.id !== state.hostId && !practice ? `<span class="person-actions"><button class="icon-button" data-action="recover" data-id="${escape(p.id)}" title="Help ${escape(p.name)} rejoin" aria-label="Help ${escape(p.name)} rejoin">${icon('key')}</button>${state.phase === 'lobby' ? `<button class="icon-button" data-action="remove" data-id="${escape(p.id)}" title="Remove ${escape(p.name)}" aria-label="Remove ${escape(p.name)}">${icon('close')}</button>` : ''}</span>` : `<span class="person-end">${state.phase === 'lobby' ? p.giftSubmitted ? icon('check') : '—' : p.turnNumber ? `#${p.turnNumber}` : ''}</span>`}</li>`).join('')}</ul></section>`;
 }
 
 function rulesPanel() {
-  return `<section class="panel"><div class="panel-title"><h3>The house rules</h3>${icon('leaf')}</div><ul class="rule-list"><li>${icon('swap')}<span><strong>${state.rules.maxSteals} ${state.rules.maxSteals === 1 ? 'steal' : 'steals'}</strong>, then a gift locks.</span></li><li>${icon('undo')}<span>No taking a gift straight back.</span></li><li>${icon('gift')}<span>Gift stolen? It’s your turn again.</span></li><li>${icon('crown')}<span>${state.rules.finalSwap ? 'First player gets a final swap, if their gift is unlocked.' : 'No final swap this time.'}</span></li></ul></section>`;
+  const chaos = isChaosFinish();
+  return `<section class="panel"><div class="panel-title"><h3>The house rules</h3>${icon('leaf')}</div><ul class="rule-list"><li>${icon('swap')}<span><strong>${state.rules.maxSteals} ${state.rules.maxSteals === 1 ? 'steal' : 'steals'}</strong>, then a gift locks.</span></li><li>${icon('undo')}<span>${chaos ? 'While opening gifts: no immediate steal-back.' : 'No taking a gift straight back.'}</span></li><li>${icon('gift')}<span>While opening, a stolen gift gives its owner the next move.</span></li>${chaos ? `<li>${icon('crown')}<span><strong>Chaos finish:</strong> after all gifts open, take turns swapping two unlocked gifts. No passing.</span></li><li>${icon('swap')}<span>Both swapped gifts gain a steal. Later swap-backs are allowed.</span></li><li>${icon('lock')}<span>Locked gift holders are finished. Stop when fewer than two gifts are unlocked.</span></li>` : `<li>${icon('crown')}<span>${state.rules.finalSwap ? 'First player gets a final swap, if their gift is unlocked.' : 'No final swap this time.'}</span></li>`}</ul></section>`;
 }
 
 function activityPanel() {
@@ -133,8 +147,9 @@ function lobby() {
 }
 
 function giftCanSteal(gift) {
-  if (!canAct() || !gift.opened || gift.locked || gift.ownerId === state.activePlayerId || gift.id === state.blockedGiftId) return false;
-  if (state.phase === 'final') {
+  if (!canAct() || !gift.opened || gift.locked || gift.ownerId === state.activePlayerId) return false;
+  if (state.phase === 'playing' && gift.id === state.blockedGiftId) return false;
+  if (state.phase === 'final' || state.phase === 'chaos') {
     const owned = state.gifts.find(g=>g.ownerId === state.activePlayerId);
     return !!owned && !owned.locked;
   }
@@ -150,9 +165,11 @@ function giftCard(gift, index) {
   const url = safeUrl(gift.url);
   let status = !opened ? 'A surprise worth waiting for.' : gift.locked ? 'Safe from stealing' : gift.ownerId === state.myId ? 'This one is yours' : 'Waiting for your turn';
   if (state.paused) status = 'Party paused';
-  if (gift.id === state.blockedGiftId && canAct()) status = 'No immediate steal-back';
+  if (state.phase === 'playing' && gift.id === state.blockedGiftId && canAct()) status = 'No immediate steal-back';
   if (state.phase === 'final' && gift.ownerId === state.activePlayerId) status = 'The first player’s gift';
-  return `<article class="gift-card ${(canOpen || canSteal) ? 'available' : ''}"><div class="gift-art pattern${index % 6}">${known ? image ? `<img src="${escape(image)}" alt="${escape(gift.title)}" loading="lazy" referrerpolicy="no-referrer">` : `<span class="gift-illustration" aria-hidden="true">${giftEmoji(gift.title)}</span>` : present()}<span class="gift-number">GIFT ${String(index + 1).padStart(2,'0')}</span>${gift.locked ? `<span class="gift-lock" title="This gift is locked">${icon('lock')}</span>` : ''}</div><div class="gift-info"><h3>${known ? escape(gift.title) : `A little mystery ${String(index + 1).padStart(2,'0')}`}</h3><p class="gift-owner">${icon(opened ? 'users' : 'gift')}${opened ? `With ${escape(playerName(gift.ownerId))}` : known ? 'Previously revealed · back in the pile' : 'Still under wraps'}</p>${known && gift.description ? `<p class="gift-description">${escape(gift.description)}</p>` : ''}${opened ? `<div class="gift-meta"><span>${gift.stealCount}/${state.rules.maxSteals} steals</span><span class="steal-dots" aria-hidden="true">${Array.from({length:state.rules.maxSteals},(_,i)=>`<i class="${i < gift.stealCount ? 'used' : ''}"></i>`).join('')}</span>${url ? `<a class="gift-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View gift ${icon('external')}</a>` : ''}</div>` : ''}${canOpen ? `<button class="btn btn-primary" data-action="open" data-id="${escape(gift.id)}">${icon('gift')} Unwrap this one</button>` : canSteal ? `<button class="btn btn-secondary" data-action="steal" data-id="${escape(gift.id)}">${icon('swap')} ${state.phase === 'final' ? 'Swap for this gift' : 'Make a steal'}</button>` : `<p class="gift-status">${escape(status)}</p>`}</div></article>`;
+  if (state.phase === 'chaos' && gift.ownerId === state.activePlayerId) status = 'This gift will be swapped';
+  if (state.phase === 'chaos' && gift.locked) status = 'Locked · this holder is finished';
+  return `<article class="gift-card ${(canOpen || canSteal) ? 'available' : ''}"><div class="gift-art pattern${index % 6}">${known ? image ? `<img src="${escape(image)}" alt="${escape(gift.title)}" loading="lazy" referrerpolicy="no-referrer">` : `<span class="gift-illustration" aria-hidden="true">${giftEmoji(gift.title)}</span>` : present()}<span class="gift-number">GIFT ${String(index + 1).padStart(2,'0')}</span>${gift.locked ? `<span class="gift-lock" title="This gift is locked">${icon('lock')}</span>` : ''}</div><div class="gift-info"><h3>${known ? escape(gift.title) : `A little mystery ${String(index + 1).padStart(2,'0')}`}</h3><p class="gift-owner">${icon(opened ? 'users' : 'gift')}${opened ? `With ${escape(playerName(gift.ownerId))}` : known ? 'Previously revealed · back in the pile' : 'Still under wraps'}</p>${known && gift.description ? `<p class="gift-description">${escape(gift.description)}</p>` : ''}${opened ? `<div class="gift-meta"><span>${gift.stealCount}/${state.rules.maxSteals} steals</span><span class="steal-dots" aria-hidden="true">${Array.from({length:state.rules.maxSteals},(_,i)=>`<i class="${i < gift.stealCount ? 'used' : ''}"></i>`).join('')}</span>${url ? `<a class="gift-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View gift ${icon('external')}</a>` : ''}</div>` : ''}${canOpen ? `<button class="btn btn-primary" data-action="open" data-id="${escape(gift.id)}">${icon('gift')} Unwrap this one</button>` : canSteal ? `<button class="btn btn-secondary" data-action="steal" data-id="${escape(gift.id)}">${icon('swap')} ${state.phase === 'final' || state.phase === 'chaos' ? 'Swap for this gift' : 'Make a steal'}</button>` : `<p class="gift-status">${escape(status)}</p>`}</div></article>`;
 }
 
 function giftEmoji(title = '') {
@@ -175,9 +192,11 @@ function board() {
   const acting = practice || (state.isHost && hostActing);
   const active = state.players.find(p=>p.id === state.activePlayerId);
   const opened = state.gifts.filter(g=>g.opened).length;
-  const title = state.paused ? 'A little intermission.' : state.phase === 'final' ? `${mine ? 'Your' : `${name}’s`} last little twist.` : mine ? 'Your moment to make a move.' : `${name}, you’re up.`;
-  const description = state.paused ? 'Your gifts are safe. The host will resume when everyone is ready.' : state.phase === 'final' ? 'Keep your gift, or make one final swap with an unlocked gift. Then it’s a wrap.' : acting ? `You’re making this move for ${name}. Unwrap a mystery or steal an unlocked favorite.` : mine ? 'Unwrap something unexpected, or steal an unlocked gift you’ve had your eye on.' : 'Follow along as the gifts find their people. Your turn is coming.';
-  return `<section class="turn-banner ${mine ? 'your-turn' : ''} ${state.paused ? 'paused' : ''}" aria-live="polite"><div><p class="turn-label">${icon(state.paused ? 'pause' : state.phase === 'final' ? 'crown' : 'gift')}${state.paused ? 'ON PAUSE' : state.phase === 'final' ? 'THE FINAL SWAP' : 'THE FLOOR IS YOURS'}</p><h2>${escape(title)}</h2><p>${escape(description)}</p></div>${state.phase === 'final' && canAct() ? '<button class="btn" data-action="pass">Keep my gift</button>' : `<span class="turn-count">${active?.turnNumber || '✦'}<small>${state.phase === 'final' ? 'one last choice' : `of ${state.players.length} players`}</small></span>`}</section><div class="board-heading"><h2>The gift table</h2><p>${opened} opened · ${state.gifts.length - opened} mysteries</p></div><div class="gift-grid">${state.gifts.map(giftCard).join('')}</div>`;
+  const chaos = state.phase === 'chaos';
+  const unlocked = state.gifts.filter(g=>g.opened && !g.locked).length;
+  const title = state.paused ? 'A little intermission.' : chaos ? `${mine ? 'Your' : `${name}’s`} turn to shake things up.` : state.phase === 'final' ? `${mine ? 'Your' : `${name}’s`} last little twist.` : mine ? 'Your moment to make a move.' : `${name}, you’re up.`;
+  const description = state.paused ? 'Your gifts are safe. The host will resume when everyone is ready.' : chaos ? `${acting && !mine ? `Make this move for ${name}. ` : ''}${mine || acting ? 'Swap this player’s unlocked gift with another unlocked gift.' : `${name} must swap with another unlocked gift.`} Both gain a steal. No passing—locked gift holders are finished.` : state.phase === 'final' ? 'Keep your gift, or make one final swap with an unlocked gift. Then it’s a wrap.' : acting ? `You’re making this move for ${name}. Unwrap a mystery or steal an unlocked favorite.` : mine ? 'Unwrap something unexpected, or steal an unlocked gift you’ve had your eye on.' : 'Follow along as the gifts find their people. Your turn is coming.';
+  return `<section class="turn-banner ${mine ? 'your-turn' : ''} ${chaos ? 'chaos' : ''} ${state.paused ? 'paused' : ''}" aria-live="polite"><div><p class="turn-label">${icon(state.paused ? 'pause' : chaos ? 'swap' : state.phase === 'final' ? 'crown' : 'gift')}${state.paused ? 'ON PAUSE' : chaos ? 'CHAOS FINISH · EVERY TURN IS A SWAP' : state.phase === 'final' ? 'THE FINAL SWAP' : 'THE FLOOR IS YOURS'}</p><h2>${escape(title)}</h2><p>${escape(description)}</p></div>${state.phase === 'final' && canAct() ? '<button class="btn" data-action="pass">Keep my gift</button>' : `<span class="turn-count">${chaos ? unlocked : active?.turnNumber || '✦'}<small>${chaos ? 'gifts still unlocked' : state.phase === 'final' ? 'one last choice' : `of ${state.players.length} players`}</small></span>`}</section><div class="board-heading"><h2>The gift table</h2><p>${chaos ? `${unlocked} unlocked · ${state.gifts.length - unlocked} locked` : `${opened} opened · ${state.gifts.length - opened} mysteries`}</p></div><div class="gift-grid">${state.gifts.map(giftCard).join('')}</div>`;
 }
 
 function results() {
@@ -187,7 +206,7 @@ function results() {
 
 function renderParty() {
   const subtitle = state.phase === 'lobby' ? 'The best part is still under wraps.' : state.phase === 'finished' ? 'Good gifts. Great company. One very happy table.' : 'A little friendly competition never hurt anyone.';
-  return `${header()}<main id="main" class="party-page">${errorBanner()}${practice ? `<div class="practice-banner"><span><strong>A little rehearsal.</strong> You control all five players. This practice game stays in your browser.</span><button class="btn btn-ghost btn-small" data-action="reset-practice">${icon('refresh')} Start over</button></div>` : ''}<div class="party-heading"><div><p class="eyebrow">${state.phase === 'lobby' ? 'GATHERING THE GOOD COMPANY' : state.phase === 'finished' ? 'ONE FOR THE MEMORY BOOKS' : 'LET THE FRIENDLY STEALING BEGIN'}</p><h1>${escape(state.title)}</h1><p>${escape(subtitle)}</p></div><div class="party-heading-actions">${!practice && state.phase === 'lobby' ? `<button class="btn btn-secondary btn-small" data-action="invite">${icon('copy')} Invite your people</button>` : ''}<span class="badge badge-green">${icon('users')} ${state.players.length} people</span>${state.isHost ? `<span class="badge">${icon('crown')} You’re hosting</span>` : ''}</div></div><div class="party-layout"><div class="party-main">${state.phase === 'lobby' ? lobby() : state.phase === 'finished' ? results() : board()}</div><aside class="sidebar" aria-label="Party details">${participantPanel()}${hostPanel()}${rulesPanel()}${state.phase !== 'lobby' ? activityPanel() : ''}</aside></div><p class="party-bottom-note">${icon('lock')}${practice ? 'Practice stays on this device. Real parties are private and saved automatically.' : 'Your party is private. Every move is saved automatically.'}</p></main>${footer()}`;
+  return `${header()}<main id="main" class="party-page">${errorBanner()}${practice ? `<div class="practice-banner"><span><strong>${practiceMode === 'chaos' ? 'A Chaos rehearsal.' : 'A little rehearsal.'}</strong> ${practiceMode === 'chaos' ? 'All five gifts are open. You control each player’s swaps.' : 'You control all five players.'} This practice game stays in your browser.</span><button class="btn btn-ghost btn-small" data-action="reset-practice">${icon('refresh')} Start over</button></div>` : ''}<div class="party-heading"><div><p class="eyebrow">${state.phase === 'lobby' ? 'GATHERING THE GOOD COMPANY' : state.phase === 'finished' ? 'ONE FOR THE MEMORY BOOKS' : 'LET THE FRIENDLY STEALING BEGIN'}</p><h1>${escape(state.title)}</h1><p>${escape(subtitle)}</p></div><div class="party-heading-actions">${!practice && state.phase === 'lobby' ? `<button class="btn btn-secondary btn-small" data-action="invite">${icon('copy')} Invite your people</button>` : ''}<span class="badge ${isChaosFinish() ? 'badge-coral' : 'badge-green'}">${icon(isChaosFinish() ? 'swap' : 'crown')} ${endingLabel()}</span><span class="badge badge-green">${icon('users')} ${state.players.length} people</span>${state.isHost ? `<span class="badge">${icon('crown')} You’re hosting</span>` : ''}</div></div><div class="party-layout"><div class="party-main">${state.phase === 'lobby' ? lobby() : state.phase === 'finished' ? results() : board()}</div><aside class="sidebar" aria-label="Party details">${participantPanel()}${hostPanel()}${rulesPanel()}${state.phase !== 'lobby' ? activityPanel() : ''}</aside></div><p class="party-bottom-note">${icon('lock')}${practice ? 'Practice stays on this device. Real parties are private and saved automatically.' : 'Your party is private. Every move is saved automatically.'}</p></main>${footer()}`;
 }
 
 function render() {
@@ -268,18 +287,27 @@ function schedulePoll() {
   pollTimer = setTimeout(async()=>{if (!document.hidden) await loadState({quiet:true});schedulePoll();}, interval);
 }
 
-function makePractice() {
-  let game = createGame({id:'practice',title:'The very merry practice party',hostId:'you',hostName:'You',rules:{maxSteals:3,finalSwap:true}});
+function makePractice(mode = practiceMode) {
+  const chaos = mode === 'chaos';
+  let game = createGame({id:chaos ? 'practice-chaos' : 'practice',title:chaos ? 'The merry little Chaos party' : 'The very merry practice party',hostId:'you',hostName:'You',rules:{maxSteals:3,finishMode:chaos ? 'chaos' : 'classic',finalSwap:!chaos}});
   const players = [{id:'you',name:'You',title:'A very good coffee kit',description:'Fresh beans and a little morning ritual.'},{id:'morgan',name:'Morgan',title:'The coziest throw blanket',description:'For rainy Sundays and one more episode.'},{id:'sam',name:'Sam',title:'A tiny desk plant',description:'A little green company for your workday.'},{id:'riley',name:'Riley',title:'The just-one-more puzzle',description:'A thousand little pieces of a very good evening.'},{id:'jordan',name:'Jordan',title:'A golden-hour candle',description:'Warm cedar, a little citrus, and instant calm.'}];
   for (const p of players) {
     if (p.id !== 'you') game = applyAction(game,'you',{type:'join',playerId:p.id,name:p.name});
     game = applyAction(game,p.id,{type:'gift',title:p.title,description:p.description,url:'',imageUrl:''});
   }
   game = applyAction(game,'you',{type:'start'},{shuffle:items=>items});
+  if (chaos) {
+    // Begin the solo rehearsal at the new ending, without five preparatory clicks.
+    for (let turn = 0; turn < players.length && game.phase === 'playing'; turn++) {
+      const gift = game.gifts.find(g=>!g.opened);
+      if (!gift) break;
+      game = applyAction(game,'you',{type:'open',giftId:gift.id,asPlayerId:game.activePlayerId});
+    }
+  }
   return game;
 }
 
-function savePractice() { writeStored(PRACTICE_KEY,practiceGame); }
+function savePractice() { writeStored(practiceStorageKey(),practiceGame); }
 function showPracticeState() {
   const next = getPublicState(practiceGame,'you');
   next.version = (state?.version || 0) + 1;
@@ -294,9 +322,9 @@ async function route() {
   drafts.hostRecovery.hostKey = '';
   drafts.hostRecovery.passphrase = '';
   state = null; session = null; roomId = null; practice = false; error = ''; busy = false; hostActing = false; connection = 'connected'; giftDraftRoom = null;
-  if (location.hash === '#practice') {
-    practice = true; roomId = 'practice';
-    try { practiceGame = readStored(PRACTICE_KEY) || makePractice(); showPracticeState(); }
+  if (location.hash === '#practice' || location.hash === '#practice-chaos') {
+    practice = true; practiceMode = location.hash === '#practice-chaos' ? 'chaos' : 'classic'; roomId = practiceMode === 'chaos' ? 'practice-chaos' : 'practice';
+    try { practiceGame = readStored(practiceStorageKey()) || makePractice(); showPracticeState(); }
     catch { practiceGame = makePractice(); showPracticeState(); }
     render(); return;
   }
@@ -390,7 +418,8 @@ async function submitEntry(form) {
       if (hostRecoveryRequestId === submittedRecoveryRequestId) hostRecoveryRequestId = null;
       drafts.hostRecovery.hostKey = ''; drafts.hostRecovery.passphrase = '';
     } else if (formType === 'create') {
-      result = await request('/api/rooms',{method:'POST',body:{hostKey:data.get('hostKey'),title:data.get('title'),name:data.get('name'),passphrase:data.get('passphrase'),rules:{maxSteals:Number(data.get('maxSteals')),finalSwap:data.has('finalSwap')}}});
+      const ending = data.get('ending') || 'classic';
+      result = await request('/api/rooms',{method:'POST',body:{hostKey:data.get('hostKey'),title:data.get('title'),name:data.get('name'),passphrase:data.get('passphrase'),rules:{maxSteals:Number(data.get('maxSteals')),finishMode:ending === 'chaos' ? 'chaos' : 'classic',finalSwap:ending === 'classic'}}});
       saveSession(result.roomId || result.state.id,result);
       if (generation !== routeGeneration) return;
       drafts.create.hostKey = ''; drafts.create.passphrase = '';
@@ -449,7 +478,8 @@ function recoveryModal(playerId) {
 }
 function rulesModal() {
   const max = state?.rules.maxSteals || 3;
-  showModal('A little friendly mischief.',`<p>Everyone brings one gift. Everyone leaves with one, too.</p><ul><li>Before starting, add a gift and join your team’s video call.</li><li>We draw the turn order. The first player opens a mystery gift.</li><li>On your turn, open a wrapped gift or steal an unlocked one.</li><li>If your gift is stolen, you choose again. You can’t immediately take the same gift back.</li><li>A gift locks after ${max} ${max === 1 ? 'steal' : 'steals'}.</li><li>${state?.rules.finalSwap === false ? 'This party skips the final swap.' : 'At the end, the first player may swap their unlocked gift with another unlocked gift—or keep it. No extra chain of steals.'}</li></ul><p>After the party, send your gift to its final owner. Arrange shipping privately.</p>`,`<button class="btn btn-primary" data-action="close-modal">Sounds like a party</button>`);
+  const ending = isChaosFinish() ? '<li><strong>Chaos finish:</strong> once all gifts are opened, everyone holding an unlocked gift must swap on their turn. Both gifts must be unlocked, and both gain one steal.</li><li>Follow the original turn order, skipping holders of locked gifts. No passing. You may swap a gift back on a later Chaos turn.</li><li>When fewer than two gifts remain unlocked, the party finishes. Chaos replaces the first player’s final swap.</li>' : `<li>${state?.rules.finalSwap === false ? 'This party skips the final swap.' : 'At the end, the first player may swap their unlocked gift with another unlocked gift—or keep it. No extra chain of steals.'}</li>`;
+  showModal(isChaosFinish() ? 'A little extra chaos.' : 'A little friendly mischief.',`<p>Everyone brings one gift. Everyone leaves with one, too.</p><ul><li>Before starting, add a gift and join your team’s video call.</li><li>We draw the turn order. The first player opens a mystery gift.</li><li>While gifts remain wrapped, open one or steal an unlocked gift. If your gift is stolen, you choose again. No immediate steal-back in this part of the game.</li><li>A gift locks after ${max} ${max === 1 ? 'steal' : 'steals'}.</li>${ending}</ul><p>After the party, send your gift to its final owner. Arrange shipping privately.</p>`,`<button class="btn btn-primary" data-action="close-modal">Sounds like a party</button>`);
 }
 
 async function exportResults() {
@@ -507,7 +537,8 @@ document.addEventListener('click',async event=>{
     return;
   }
   if(action==='practice'){location.hash='practice';return;}
-  if(action==='reset-practice'){confirmAction('Another round?','Start a fresh practice party with five wrapped gifts.',()=>{practiceGame=makePractice();savePractice();showPracticeState();error='';render();},'Start fresh');return;}
+  if(action==='practice-chaos'){location.hash='practice-chaos';return;}
+  if(action==='reset-practice'){confirmAction('Another round?',practiceMode === 'chaos' ? 'Start a fresh Chaos finish with five opened, unlocked gifts.' : 'Start a fresh practice party with five wrapped gifts.',()=>{practiceGame=makePractice();savePractice();showPracticeState();error='';render();},'Start fresh');return;}
   if(action==='invite'){await copy(inviteUrl(),'Invitation copied. Send the codeword separately.');return;}
   if(action==='close-modal'){closeModal();return;}
   if(action==='confirm-modal'){const callback=modalCallback;closeModal();await callback?.();return;}

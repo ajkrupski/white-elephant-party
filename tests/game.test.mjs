@@ -315,3 +315,247 @@ test('a complete fifty-player party maintains unique ownership and bounds undo s
   for (let i = 0; i < 40; i += 1) game = action(game, 'p1', { type: 'undo' });
   error(() => action(game, 'p1', { type: 'undo' }), 'NOTHING_TO_UNDO', 409);
 });
+
+const chaosRules = (maxSteals = 3) => ({ maxSteals, finalSwap: true, finishMode: 'chaos' });
+const heldBy = (game, playerId) => game.gifts.find((gift) => gift.ownerId === playerId);
+const capacityLeft = (game) => game.gifts.reduce((total, gift) => total + game.rules.maxSteals - gift.stealCount, 0);
+
+test('finish mode validates explicit values, defaults to Classic, and preserves legacy rooms', () => {
+  assert.equal(create().rules.finishMode, 'classic');
+  assert.equal(create().rules.finalSwap, true);
+  const classic = create({ rules: { finishMode: 'classic', finalSwap: false } });
+  assert.equal(classic.rules.finalSwap, false);
+  const chaos = create({ rules: chaosRules() });
+  assert.equal(chaos.rules.finishMode, 'chaos');
+  assert.equal(chaos.rules.finalSwap, false);
+  for (const finishMode of ['wild', 'CHAOS', '', null, true, 1, {}, []]) {
+    error(() => create({ rules: { finishMode } }), 'INVALID_RULES', 400);
+  }
+  for (const invalidRules of [null, false, []]) {
+    error(() => create({ rules: invalidRules }), 'INVALID_RULES', 400);
+  }
+  let legacy = started(2);
+  delete legacy.rules.finishMode;
+  legacy = JSON.parse(JSON.stringify(legacy));
+  assert.equal(getPublicState(legacy, 'p1').rules.finishMode, 'classic');
+  legacy = openAll(legacy);
+  assert.equal(legacy.phase, 'final');
+  legacy = action(legacy, 'p1', { type: 'pass' });
+  assert.equal(legacy.phase, 'finished');
+  let legacyWithoutFinal = started(2, { rules: { maxSteals: 3, finalSwap: false } });
+  delete legacyWithoutFinal.rules.finishMode;
+  assert.equal(openAll(legacyWithoutFinal).phase, 'finished');
+});
+
+test('Chaos starts only after the last gift opens, following the original shuffled order', () => {
+  const ready = lobby(3, { rules: chaosRules() });
+  let game = applyAction(ready, 'p1', { type: 'start' }, { shuffle: (ids) => ids.reverse() });
+  const originalOrder = [...game.turnOrder];
+  const [a, b, c] = game.gifts.map((gift) => gift.id);
+  game = action(game, 'p3', { type: 'open', giftId: a });
+  game = action(game, 'p2', { type: 'open', giftId: b });
+  assert.equal(game.phase, 'playing');
+  assert.equal(getPublicState(game, 'p3').gifts[2].title, null);
+  game = action(game, 'p1', { type: 'open', giftId: c });
+  assert.equal(game.phase, 'chaos');
+  assert.equal(game.activePlayerId, 'p3');
+  assert.equal(game.turnIndex, 0);
+  assert.equal(game.blockedGiftId, null);
+  assert.deepEqual(game.turnOrder, originalOrder);
+  const visible = getPublicState(game, 'p2');
+  assert.equal(visible.rules.finishMode, 'chaos');
+  assert.ok(visible.gifts.every((gift) => gift.opened && gift.title));
+  assert.ok(visible.gifts.every((gift) => gift.submittedBy === null));
+  assert.deepEqual(visible.results, []);
+  assert.equal(Object.hasOwn(visible, '_undo'), false);
+  assert.equal(Object.hasOwn(visible, 'revealedIds'), false);
+});
+
+test('two-player Chaos permits reversals, consumes both counters, and terminates at the cap', () => {
+  let game = openAll(started(2, { rules: chaosRules(3) }));
+  const [a, b] = game.gifts.map((gift) => gift.id);
+  for (let step = 1; step <= 3; step += 1) {
+    const actorId = step % 2 ? 'p1' : 'p2';
+    assert.equal(game.activePlayerId, actorId);
+    assert.equal(game.phase, 'chaos');
+    const target = game.gifts.find((gift) => gift.ownerId !== actorId);
+    const beforeCapacity = capacityLeft(game);
+    const original = game;
+    game = action(game, actorId, { type: 'steal', giftId: target.id });
+    assert.equal(capacityLeft(game), beforeCapacity - 2);
+    assert.ok(game.gifts.every((gift) => gift.stealCount === step));
+    assert.equal(original.gifts[0].stealCount, step - 1);
+    assert.equal(new Set(game.gifts.map((gift) => gift.ownerId)).size, 2);
+    assert.equal(game.blockedGiftId, null);
+  }
+  assert.equal(game.phase, 'finished');
+  assert.equal(game.activePlayerId, null);
+  assert.equal(game.gifts.find((gift) => gift.id === a).ownerId, 'p2');
+  assert.equal(game.gifts.find((gift) => gift.id === b).ownerId, 'p1');
+  assert.ok(getPublicState(game, 'p1').gifts.every((gift) => gift.locked));
+  error(() => action(game, 'p1', { type: 'steal', giftId: a }), 'WRONG_PHASE', 409);
+});
+
+test('Chaos skips locked holders and wraps in the original circular turn order', () => {
+  let game = openAll(started(5, { rules: chaosRules(3) }));
+  const originalOrder = [...game.turnOrder];
+  game = action(game, 'p1', { type: 'steal', giftId: heldBy(game, 'p2').id });
+  assert.equal(game.activePlayerId, 'p2');
+  game = action(game, 'p2', { type: 'steal', giftId: heldBy(game, 'p3').id });
+  assert.equal(game.activePlayerId, 'p3');
+  game = action(game, 'p3', { type: 'steal', giftId: heldBy(game, 'p4').id });
+  const lockedGift = heldBy(game, 'p4');
+  assert.equal(lockedGift.stealCount, 3);
+  assert.equal(game.activePlayerId, 'p5');
+  assert.equal(game.turnIndex, 4);
+  error(() => action(game, 'p5', { type: 'steal', giftId: lockedGift.id }), 'GIFT_LOCKED', 409);
+  game = action(game, 'p5', { type: 'steal', giftId: heldBy(game, 'p1').id });
+  assert.equal(game.activePlayerId, 'p1');
+  assert.equal(game.turnIndex, 0);
+  assert.equal(game.blockedGiftId, null);
+  assert.deepEqual(game.turnOrder, originalOrder);
+  assert.equal(heldBy(game, 'p4').id, lockedGift.id);
+  assert.equal(heldBy(game, 'p4').stealCount, 3);
+});
+
+test('Chaos begins with the first unlocked holder, retaining steals from regular play', () => {
+  let game = started(4, { rules: chaosRules(1) });
+  const [a, b, c, d] = game.gifts.map((gift) => gift.id);
+  game = action(game, 'p1', { type: 'open', giftId: a });
+  game = action(game, 'p2', { type: 'open', giftId: b });
+  game = action(game, 'p3', { type: 'steal', giftId: a });
+  game = action(game, 'p1', { type: 'steal', giftId: b });
+  game = action(game, 'p2', { type: 'open', giftId: c });
+  game = action(game, 'p4', { type: 'open', giftId: d });
+  assert.equal(game.phase, 'chaos');
+  assert.equal(game.activePlayerId, 'p2');
+  assert.equal(game.turnIndex, 1);
+  assert.equal(game.blockedGiftId, null);
+  assert.equal(heldBy(game, 'p1').stealCount, 1);
+  assert.equal(heldBy(game, 'p3').stealCount, 1);
+  game = action(game, 'p2', { type: 'steal', giftId: d });
+  assert.equal(game.phase, 'finished');
+  assert.ok(game.gifts.every((gift) => gift.stealCount === 1));
+});
+
+test('one remaining unlocked gift ends immediately instead of creating an impossible Chaos turn', () => {
+  let game = started(3, { rules: chaosRules(1) });
+  const [a, b, c] = game.gifts.map((gift) => gift.id);
+  game = action(game, 'p1', { type: 'open', giftId: a });
+  game = action(game, 'p2', { type: 'open', giftId: b });
+  game = action(game, 'p3', { type: 'steal', giftId: a });
+  game = action(game, 'p1', { type: 'steal', giftId: b });
+  game = action(game, 'p2', { type: 'open', giftId: c });
+  assert.equal(game.phase, 'finished');
+  assert.equal(game.activePlayerId, null);
+  assert.equal(game.gifts.filter((gift) => gift.stealCount < game.rules.maxSteals).length, 1);
+  assert.equal(getPublicState(game, 'p1').results.length, 3);
+
+  let afterSwap = openAll(started(3, { rules: chaosRules(1) }));
+  afterSwap = action(afterSwap, 'p1', { type: 'steal', giftId: heldBy(afterSwap, 'p2').id });
+  assert.equal(afterSwap.phase, 'finished');
+  assert.equal(afterSwap.gifts.filter((gift) => gift.stealCount === 0).length, 1);
+});
+
+test('Chaos supports host proxies, pause, resume, early end, and rejects passing or opening', () => {
+  let game = openAll(started(3, { rules: chaosRules(2) }));
+  const target = heldBy(game, 'p2').id;
+  error(() => action(game, 'p1', { type: 'pass' }), 'WRONG_PHASE', 409);
+  error(() => action(game, 'p1', { type: 'open', giftId: target }), 'WRONG_PHASE', 409);
+  error(() => action(game, 'p2', { type: 'steal', giftId: target, asPlayerId: 'p1' }), 'HOST_ONLY', 403);
+  error(() => action(game, 'p2', { type: 'steal', giftId: heldBy(game, 'p1').id }), 'NOT_YOUR_TURN', 409);
+  error(() => action(game, 'p2', { type: 'pause' }), 'HOST_ONLY', 403);
+  game = action(game, 'p1', { type: 'pause' });
+  error(() => action(game, 'p1', { type: 'steal', giftId: target }), 'GAME_PAUSED', 409);
+  game = action(game, 'p1', { type: 'resume' });
+  game = action(game, 'p1', { type: 'steal', giftId: target });
+  assert.equal(game.activePlayerId, 'p2');
+  game = action(game, 'p1', { type: 'steal', giftId: heldBy(game, 'p3').id, asPlayerId: 'p2' });
+  assert.match(game.history.at(-1).text, /host played for them/);
+  const actorBeforeEnd = game.activePlayerId;
+  error(() => action(game, 'p2', { type: 'end' }), 'HOST_ONLY', 403);
+  game = action(game, 'p1', { type: 'end' });
+  assert.equal(game.phase, 'finished');
+  assert.ok(getPublicState(game, 'p1').results.every((result) => result.winnerId));
+  game = action(game, 'p1', { type: 'undo' });
+  assert.equal(game.phase, 'chaos');
+  assert.equal(game.activePlayerId, actorBeforeEnd);
+});
+
+test('undo crosses the Chaos boundary and restores a completed Chaos swap after restart', () => {
+  let game = started(2, { rules: chaosRules(1) });
+  const [a, b] = game.gifts.map((gift) => gift.id);
+  game = action(game, 'p1', { type: 'open', giftId: a });
+  game = action(game, 'p2', { type: 'open', giftId: b });
+  assert.equal(game.phase, 'chaos');
+  game = action(game, 'p1', { type: 'undo' });
+  assert.equal(game.phase, 'playing');
+  assert.equal(game.activePlayerId, 'p2');
+  assert.equal(game.turnIndex, 1);
+  assert.equal(game.gifts[1].opened, false);
+  assert.equal(getPublicState(game, 'p1').gifts[1].previouslyRevealed, true);
+  game = action(game, 'p2', { type: 'open', giftId: b });
+  game = action(game, 'p1', { type: 'steal', giftId: b });
+  assert.equal(game.phase, 'finished');
+  game = JSON.parse(JSON.stringify(game));
+  game = action(game, 'p1', { type: 'undo' });
+  assert.equal(game.phase, 'chaos');
+  assert.equal(game.activePlayerId, 'p1');
+  assert.equal(game.turnIndex, 0);
+  assert.equal(game.blockedGiftId, null);
+  assert.equal(game.gifts[0].ownerId, 'p1');
+  assert.equal(game.gifts[1].ownerId, 'p2');
+  assert.ok(game.gifts.every((gift) => gift.stealCount === 0));
+  game = JSON.parse(JSON.stringify(game));
+  game = action(game, 'p1', { type: 'steal', giftId: b });
+  assert.equal(game.phase, 'finished');
+});
+
+test('undo within paused Chaos preserves the pause, counters, and circular cursor', () => {
+  let game = openAll(started(4, { rules: chaosRules(3) }));
+  const target = heldBy(game, 'p2').id;
+  game = action(game, 'p1', { type: 'steal', giftId: target });
+  const beforeSecond = JSON.parse(JSON.stringify(game));
+  game = action(game, 'p2', { type: 'steal', giftId: heldBy(game, 'p3').id });
+  game = action(game, 'p1', { type: 'pause' });
+  game = JSON.parse(JSON.stringify(game));
+  game = action(game, 'p1', { type: 'undo' });
+  assert.equal(game.phase, 'chaos');
+  assert.equal(game.paused, true);
+  assert.equal(game.activePlayerId, beforeSecond.activePlayerId);
+  assert.equal(game.turnIndex, beforeSecond.turnIndex);
+  assert.deepEqual(game.gifts, beforeSecond.gifts);
+  game = action(game, 'p1', { type: 'resume' });
+  game = action(game, 'p2', { type: 'steal', giftId: heldBy(game, 'p3').id });
+  assert.equal(game.activePlayerId, 'p3');
+});
+
+test('fifty-player Chaos terminates with unique owners and monotonic progress within the steal budget', () => {
+  let game = openAll(started(50, { rules: chaosRules(5) }));
+  const originalOrder = [...game.turnOrder];
+  const maximumSwaps = Math.floor(capacityLeft(game) / 2);
+  let swaps = 0;
+  while (game.phase === 'chaos') {
+    assert.ok(swaps < maximumSwaps, 'Chaos must finish within its finite counter budget.');
+    const actorId = game.activePlayerId;
+    assert.ok(heldBy(game, actorId).stealCount < game.rules.maxSteals);
+    const target = game.gifts.find((gift) => gift.ownerId !== actorId && gift.stealCount < game.rules.maxSteals);
+    assert.ok(target, 'Every active Chaos turn must have a legal swap.');
+    const beforeCapacity = capacityLeft(game);
+    game = action(game, actorId, { type: 'steal', giftId: target.id });
+    assert.equal(capacityLeft(game), beforeCapacity - 2);
+    assert.equal(new Set(game.gifts.map((gift) => gift.ownerId)).size, 50);
+    assert.ok(game.gifts.every((gift) => gift.stealCount <= game.rules.maxSteals));
+    assert.deepEqual(game.turnOrder, originalOrder);
+    assert.equal(game.blockedGiftId, null);
+    swaps += 1;
+    if (swaps % 10 === 0) game = JSON.parse(JSON.stringify(game));
+  }
+  assert.equal(game.phase, 'finished');
+  assert.ok(swaps > 0 && swaps <= maximumSwaps);
+  assert.ok(game.gifts.filter((gift) => gift.stealCount < game.rules.maxSteals).length < 2);
+  assert.equal(getPublicState(game, 'p1').results.length, 50);
+  assert.equal(new Set(getPublicState(game, 'p1').results.map((result) => result.winnerId)).size, 50);
+  assert.equal(game._undo.length, 40);
+  assert.ok(game.history.length <= 120);
+});

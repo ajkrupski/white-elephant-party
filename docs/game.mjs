@@ -141,11 +141,38 @@ function finish(game) {
   for (const gift of game.gifts) rememberRevealed(game, gift.id);
 }
 
+function advanceChaosTurn(game, startIndex) {
+  game.blockedGiftId = null;
+  const unlocked = game.gifts.filter((gift) => gift.opened && gift.ownerId && !isLocked(game, gift));
+  if (unlocked.length < 2) {
+    finish(game);
+    return;
+  }
+  game.phase = 'chaos';
+  // The cursor follows the original draw order, not the recipient of a swapped gift.
+  for (let offset = 0; offset < game.turnOrder.length; offset += 1) {
+    const index = (startIndex + offset) % game.turnOrder.length;
+    const playerId = game.turnOrder[index];
+    const gift = ownedGift(game, playerId);
+    if (gift && !isLocked(game, gift)) {
+      game.turnIndex = index;
+      game.activePlayerId = playerId;
+      return;
+    }
+  }
+  // Every valid game has one holder per gift, so this is only a defensive fallback.
+  finish(game);
+}
+
 function advanceRegularTurn(game) {
   game.turnIndex += 1;
   game.blockedGiftId = null;
   if (game.turnIndex < game.turnOrder.length) {
     game.activePlayerId = game.turnOrder[game.turnIndex];
+    return;
+  }
+  if (game.rules.finishMode === 'chaos') {
+    advanceChaosTurn(game, 0);
     return;
   }
   const firstPlayer = game.turnOrder[0];
@@ -177,18 +204,25 @@ function saveUndo(game, before, eventId) {
 }
 
 export function createGame({ id, title, hostId, hostName, rules = {} } = {}) {
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) {
+    fail('INVALID_RULES', 'Party rules must be an object.');
+  }
   const maximum = rules.maxSteals ?? 3;
   const finalSwap = rules.finalSwap ?? true;
+  const finishMode = rules.finishMode === undefined ? 'classic' : rules.finishMode;
   if (!Number.isInteger(maximum) || maximum < 1 || maximum > 5) {
     fail('INVALID_RULES', 'The steal limit must be a whole number from 1 to 5.');
   }
   if (typeof finalSwap !== 'boolean') fail('INVALID_RULES', 'The final swap setting must be true or false.');
+  if (!['classic', 'chaos'].includes(finishMode)) {
+    fail('INVALID_RULES', 'Choose Classic or Chaos finish.');
+  }
   const game = {
     schemaVersion: 1,
     id: identifier(id, 'Room ID'),
     title: text(title, 'Party name', 80),
     hostId: identifier(hostId, 'Host ID'),
-    rules: { maxSteals: maximum, finalSwap },
+    rules: { maxSteals: maximum, finalSwap: finishMode === 'chaos' ? false : finalSwap, finishMode },
     phase: 'lobby',
     paused: false,
     players: [{ id: identifier(hostId, 'Host ID'), name: text(hostName, 'Your name', 32) }],
@@ -294,17 +328,28 @@ export function applyAction(original, actorId, action, context = {}) {
       break;
     }
     case 'steal': {
-      requirePhase(game, ['playing', 'final']);
+      requirePhase(game, ['playing', 'final', 'chaos']);
       const player = activeActor(game, actorId, action);
       const gift = getGift(game, action.giftId);
       if (!gift.opened || !gift.ownerId) fail('NOT_OPENED', 'Open a wrapped gift before it can be stolen.', 409);
       if (gift.ownerId === player.id) fail('OWN_GIFT', 'Choose a gift held by another player.', 409);
       if (isLocked(game, gift)) fail('GIFT_LOCKED', 'That gift has reached its steal limit.', 409);
-      if (game.blockedGiftId === gift.id) fail('NO_STEAL_BACK', 'You cannot immediately steal back that gift.', 409);
+      if (game.phase === 'playing' && game.blockedGiftId === gift.id) fail('NO_STEAL_BACK', 'You cannot immediately steal back that gift.', 409);
       const before = snapshot(game);
       const previousOwner = getPlayer(game, gift.ownerId);
       const held = ownedGift(game, player.id);
-      if (game.phase === 'final') {
+      if (game.phase === 'chaos') {
+        if (!held || !held.opened || isLocked(game, held)) {
+          fail('CHAOS_SWAP_UNAVAILABLE', 'You need an unlocked gift to swap during Chaos finish.', 409);
+        }
+        held.ownerId = previousOwner.id;
+        gift.ownerId = player.id;
+        held.stealCount += 1;
+        gift.stealCount += 1;
+        const eventId = record(game, player.name + ' swapped “' + held.title + '” for “' + gift.title + '” in Chaos finish. Both gifts gained a steal.' + hostSuffix(actorId, player), context);
+        advanceChaosTurn(game, game.turnIndex + 1);
+        saveUndo(game, before, eventId);
+      } else if (game.phase === 'final') {
         if (!held || isLocked(game, held)) fail('FINAL_SWAP_UNAVAILABLE', 'Your gift is locked, so it cannot be swapped.', 409);
         held.ownerId = previousOwner.id;
         gift.ownerId = player.id;
@@ -334,7 +379,7 @@ export function applyAction(original, actorId, action, context = {}) {
     }
     case 'pause': {
       requireHost(game, actorId);
-      requirePhase(game, ['playing', 'final']);
+      requirePhase(game, ['playing', 'final', 'chaos']);
       if (game.paused) fail('ALREADY_PAUSED', 'The party is already paused.', 409);
       game.paused = true;
       record(game, actor.name + ' paused the party.', context);
@@ -342,7 +387,7 @@ export function applyAction(original, actorId, action, context = {}) {
     }
     case 'resume': {
       requireHost(game, actorId);
-      requirePhase(game, ['playing', 'final']);
+      requirePhase(game, ['playing', 'final', 'chaos']);
       if (!game.paused) fail('NOT_PAUSED', 'The party is already running.', 409);
       game.paused = false;
       record(game, actor.name + ' resumed the party.', context);
@@ -350,7 +395,7 @@ export function applyAction(original, actorId, action, context = {}) {
     }
     case 'end': {
       requireHost(game, actorId);
-      requirePhase(game, ['playing', 'final']);
+      requirePhase(game, ['playing', 'final', 'chaos']);
       const before = snapshot(game);
       const eventId = record(game, actor.name + ' ended the party early. Unclaimed gifts are listed in the results.', context);
       finish(game);
@@ -405,7 +450,7 @@ export function getPublicState(game, viewerId) {
     myId: viewerId,
     isHost: viewerId === game.hostId,
     version: game.version || 0,
-    rules: { ...game.rules },
+    rules: { ...game.rules, finishMode: game.rules.finishMode || 'classic' },
     players,
     gifts: game.gifts.map((gift) => {
       const visible = gift.opened || visibleIds.has(gift.id) || game.phase === 'finished';

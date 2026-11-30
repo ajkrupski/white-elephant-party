@@ -8,7 +8,7 @@ A small, original gift exchange for remote teams. Join a private room, bring a w
 
 ## Try it
 
-Choose **Practice** to play a five-person example on your own. Practice stays in your browser and does not create a shared room.
+Choose a classic or Chaos practice round to play a five-person example on your own. Each practice mode saves separately in your browser and does not create a shared room.
 
 For a real party, the organizer chooses **Host a party**, enters their private host access key, and chooses a separate party passphrase. Share the invitation URL and party passphrase with guests. The host access key must stay private. Guests need no account.
 
@@ -19,7 +19,7 @@ Each participant submits a gift title and can add a description, shopping link, 
 - 2–50 participants per room; browser session remembered across refreshes.
 - Server-checked room passphrases, separate host credentials, and host/guest recovery.
 - Concealed gifts: other gifts' details are withheld by the API until revealed.
-- Random turn order, 1–5 steals per gift, no immediate steal-back, optional final swap.
+- Random turn order, 1–5 steals per gift, no immediate steal-back during regular play, and a choice of endings: classic final swap, Chaos finish, or no final swap.
 - Automatic board updates, pause/resume, host play on behalf of an absent player, undo, and early finish.
 - Persistent room state and CSV results export.
 - Responsive keyboard-accessible interface and a local practice mode.
@@ -28,7 +28,11 @@ Each participant submits a gift title and can add a description, shopping link, 
 
 Every player submits one gift. Opening an unclaimed gift ends the current regular turn. Stealing gives the displaced player the next action; the regular turn advances only when someone opens a gift. A gift locks when its configured steal limit is reached. You cannot immediately steal back the gift just taken from you.
 
-If enabled, the first player gets one final direct swap for another unlocked gift. Their current gift must also be unlocked. The swap ends the game without starting another stealing chain. If no legal swap is available, the game finishes automatically.
+With the classic final swap enabled, the first player gets one final direct swap for another unlocked gift. Their current gift must also be unlocked. The swap ends the game without starting another stealing chain. If no legal swap is available, the game finishes automatically. Selecting no final swap ends the game after the last gift is opened.
+
+**Chaos finish** replaces the classic final swap. After all gifts are opened, players continue around the original turn order, starting with the first person holding an unlocked gift. Each active player must swap their unlocked gift with another unlocked gift. Both gifts use one remaining steal; any gift reaching the limit locks, and its holder is skipped on future turns. Earlier steals still count. Swapping back on a later Chaos turn is allowed because both counters advance. There is no pass in Chaos. The game ends automatically when fewer than two unlocked gifts remain; the last unlocked gift may have unused steals. Every swap preserves one gift per player and uses two remaining steals, so the round cannot run forever. The host can pause, play for an absent participant, undo, recover their session, or end early throughout Chaos.
+
+Choose the ending when creating the party. Existing parties retain their original rules; this update does not turn them into Chaos games. Results and CSV export show the final gift owners after the selected ending.
 
 Undo restores ownership and turns, but previously revealed gift details remain visible. Ending early reveals all gifts and lists unclaimed ones. The roster and submissions freeze when the host starts.
 

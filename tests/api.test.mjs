@@ -55,8 +55,8 @@ async function act(h, session, action, options = {}) {
   return h.request('POST', `/api/rooms/${session.roomId}/actions`, { requestId: options.requestId ?? randomUUID(), expectedVersion: current, ...action }, session.token);
 }
 
-async function ready(h) {
-  const host = await create(h);
+async function ready(h, overrides = {}) {
+  const host = await create(h, overrides);
   const player = await guest(h, host);
   assert.equal((await act(h, host, { type: 'gift', title: 'A secret host gift', description: 'Secret host description', url: 'https://example.com/host-secret', imageUrl: 'https://example.com/host-secret.png' })).status, 200);
   assert.equal((await act(h, player, { type: 'gift', title: 'A secret guest gift', description: 'Secret guest description', url: 'https://example.com/guest-secret', imageUrl: 'https://example.com/guest-secret.png' })).status, 200);
@@ -80,6 +80,66 @@ test('malformed party rules return validation errors rather than server errors',
     assert.equal(response.status, 400);
     assert.equal(response.data.error.code, 'invalid_rules');
   }
+});
+
+test('the API rejects invalid finish modes and defaults older clients to classic', async () => {
+  const h = harness();
+  for (const finishMode of ['wild', null, true, {}]) {
+    const response = await h.request('POST', '/api/rooms', { hostKey: HOST_KEY, title: 'Party', name: 'Alex', passphrase: PHRASE, rules: { finishMode } });
+    assert.equal(response.status, 400);
+    assert.equal(response.data.error.code, 'INVALID_RULES');
+  }
+  const host = await create(h);
+  assert.equal(host.state.rules.finishMode, 'classic');
+  assert.equal(host.state.rules.finalSwap, true);
+});
+
+test('a Chaos party preserves auth, retries, host recovery and controls through the final swaps', async () => {
+  const h = harness();
+  const { host: originalHost, player } = await ready(h, { rules: { maxSteals: 2, finishMode: 'chaos', finalSwap: false } });
+  assert.equal((await state(h, player)).rules.finishMode, 'chaos');
+  assert.ok(!JSON.stringify(await state(h, player)).includes('host-secret'));
+  await act(h, originalHost, { type: 'start' });
+  const giftIds = (await state(h, originalHost)).gifts.map(gift => gift.id);
+  await act(h, originalHost, { type: 'open', giftId: giftIds[0] });
+  await act(h, player, { type: 'open', giftId: giftIds[1] });
+  const before = await state(h, originalHost);
+  assert.equal(before.phase, 'chaos');
+  const recovery = await recoverHost(h, originalHost);
+  assert.equal(recovery.status, 200);
+  const host = recovery.data;
+  assert.equal(host.state.phase, 'chaos');
+  assert.deepEqual(host.state.gifts, before.gifts);
+  assert.equal((await h.request('GET', `/api/rooms/${host.roomId}`, undefined, originalHost.token)).status, 401);
+  assert.equal((await state(h, player)).phase, 'chaos');
+  assert.equal((await act(h, host, { type: 'pass' })).status, 409);
+  assert.equal((await act(h, player, { type: 'steal', giftId: giftIds[1], asPlayerId: host.playerId })).status, 403);
+  const options = { requestId: randomUUID(), version: host.state.version };
+  const action = { type: 'steal', giftId: giftIds[1] };
+  const swapped = await act(h, host, action, options);
+  const replay = await act(h, host, action, options);
+  assert.equal(swapped.status, 200);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.data.state.version, swapped.data.state.version);
+  assert.deepEqual(replay.data.state.gifts.map(gift => gift.stealCount), [1, 1]);
+  assert.equal(replay.data.state.activePlayerId, player.playerId);
+  assert.equal((await act(h, host, { type: 'pause' })).status, 200);
+  assert.equal((await act(h, player, { type: 'steal', giftId: giftIds[1] })).status, 409);
+  assert.equal((await act(h, host, { type: 'resume' })).status, 200);
+  // An absent guest can still finish their mandatory Chaos turn through the host.
+  const finished = await act(h, host, { type: 'steal', giftId: giftIds[1], asPlayerId: player.playerId });
+  assert.equal(finished.status, 200);
+  assert.equal(finished.data.state.phase, 'finished');
+  assert.ok(finished.data.state.gifts.every(gift => gift.locked && gift.stealCount === 2));
+  assert.equal(new Set(finished.data.state.results.map(result => result.winnerId)).size, 2);
+  const undo = await act(h, host, { type: 'undo' });
+  assert.equal(undo.data.state.phase, 'chaos');
+  assert.equal(undo.data.state.activePlayerId, player.playerId);
+  assert.deepEqual(undo.data.state.gifts.map(gift => gift.stealCount), [1, 1]);
+  assert.equal((await act(h, player, { type: 'steal', giftId: giftIds[1] })).data.state.phase, 'finished');
+  const csv = await h.request('GET', `/api/rooms/${host.roomId}/export`, undefined, host.token);
+  assert.equal(csv.status, 200);
+  assert.ok(csv.data.includes('A secret host gift'));
 });
 
 test('rooms require bearer sessions and conceal other players gift details', async () => {
