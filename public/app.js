@@ -28,7 +28,7 @@ let recoverValue = '';
 let hostRecoveryRequestId = null;
 let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', ending: 'classic' }, hostRecovery: {}, gift: {} };
 let giftDraftRoom = null;
-const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, onComplete: render, announce: toast });
+const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, present, onComplete: render, announce: toast });
 
 const paths = {
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',

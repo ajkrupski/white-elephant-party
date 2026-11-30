@@ -7,13 +7,7 @@
 .reveal-eyebrow{font-family:var(--sans);font-size:10px;font-weight:700;letter-spacing:2px;color:var(--green-mid);line-height:1.5}
 .reveal-stage{height:180px;position:relative;display:grid;place-items:center;margin:9px 0 15px}
 .reveal-glow{position:absolute;width:160px;height:160px;border-radius:50%;background:radial-gradient(circle,#edc76970,transparent 70%);opacity:0;transform:scale(.6)}
-.reveal-package{width:112px;height:96px;position:relative;margin-top:27px;animation:gift-wiggle .75s ease-in-out both;transform-origin:50% 100%}
-.reveal-box{position:absolute;inset:5px 0 0;border-radius:5px 5px 9px 9px;background:#ed947d radial-gradient(#fff7 1.7px,transparent 1.7px) 0 0/14px 14px;box-shadow:inset 0 -7px #cb594922,0 12px 20px #173e3410}
-.reveal-box:after{content:'';position:absolute;inset:0 45px;background:#f9dcb8}
-.reveal-lid{position:absolute;height:23px;left:-5px;right:-5px;top:0;background:#f0a38c;border-radius:5px;box-shadow:0 4px #a8544425}
-.reveal-lid:after{content:'';position:absolute;inset:0 50px;background:#f9dcb8}
-.reveal-bow:before,.reveal-bow:after{content:'';position:absolute;width:34px;height:22px;border:7px solid #f9dcb8;top:-23px;left:25px;border-radius:50% 50% 4px 50%;transform:rotate(23deg)}
-.reveal-bow:after{left:57px;border-radius:50% 50% 50% 4px;transform:rotate(-23deg)}
+.reveal-stage .reveal-package.gift-art{position:absolute;inset:0;width:100%;height:100%;background:transparent;overflow:visible;animation:gift-wiggle .75s ease-in-out both;transform-origin:50% 70%}
 .reveal-gift{position:absolute;width:136px;height:136px;display:grid;place-items:center;opacity:0;transform:scale(.6) translateY(25px)}
 .reveal-gift .gift-illustration{font-size:76px;line-height:1;filter:saturate(.85)}
 .reveal-gift img{width:100%;height:100%;object-fit:contain;border-radius:12px}
@@ -23,8 +17,9 @@
 .reveal-confetti{position:absolute;inset:50% 0 auto 50%;width:0;height:0}
 .reveal-confetti i{position:absolute;width:8px;height:13px;background:var(--color);border-radius:2px;opacity:0}
 .reveal-confetti i:nth-child(3n){width:7px;height:7px;border-radius:50%}
-.is-unwrapped .reveal-lid{animation:gift-lid-off .55s ease-out both}
-.is-unwrapped .reveal-box{animation:gift-wrap-away .4s .06s ease-in both}
+.is-unwrapped .reveal-package .present:after{animation:gift-lid-off .55s ease-out both}
+.is-unwrapped .reveal-package .bow{animation:gift-bow-off .55s ease-out both}
+.is-unwrapped .reveal-stage .reveal-package{animation:gift-wrap-away .4s .15s ease-in both}
 .is-unwrapped .reveal-gift{animation:gift-pop .5s .12s cubic-bezier(.2,.8,.3,1.2) both}
 .is-unwrapped .reveal-glow{animation:gift-glow .6s ease-out both}
 .is-unwrapped .reveal-confetti i{animation:confetti-burst 1.35s var(--delay) cubic-bezier(.15,.65,.35,1) both}
@@ -34,6 +29,7 @@
 @keyframes reveal-leave{to{opacity:0}}
 @keyframes gift-wiggle{0%,100%{transform:rotate(0)}20%{transform:rotate(-8deg)}40%{transform:rotate(7deg)}60%{transform:rotate(-5deg)}80%{transform:rotate(3deg)}}
 @keyframes gift-lid-off{to{transform:translate(-25px,-105px) rotate(-24deg);opacity:0}}
+@keyframes gift-bow-off{to{transform:translate(calc(-50% - 25px),-105px) rotate(-24deg);opacity:0}}
 @keyframes gift-wrap-away{to{transform:translateY(45px) scale(.8);opacity:0}}
 @keyframes gift-pop{to{opacity:1;transform:scale(1) translateY(0)}}
 @keyframes gift-glow{to{opacity:1;transform:scale(1.4)}}
