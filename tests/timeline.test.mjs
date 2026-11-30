@@ -19,10 +19,43 @@ test('server clock corrects different device clocks and ignores slower samples',
   assert.equal(second.now(), 103100);
 });
 
+// A small DOM stand-in records replacements separately from in-place updates.
+// This lets the timing tests catch an accidental card/image remount.
+function presentationRoot() {
+  let html = '', shell = null;
+  const caption = {
+    set innerHTML(value) {
+      html = html.replace(/(<div class="reveal-caption"[^>]*>)[\s\S]*?(<\/div><\/div><\/section>)$/, (_, start, end) => start + value + end);
+    },
+  };
+  return {
+    mounts: 0,
+    get innerHTML() { return html; },
+    set innerHTML(value) {
+      html = value;
+      this.mounts++;
+      shell = {
+        style: { setProperty(name, value) {
+          html = html.replace(new RegExp(`${name}:[^;\"]+`), `${name}:${value}`);
+        } },
+        classList: { toggle(name, enabled) {
+          html = html.replace(/(<section class=")([^"]*)/, (_, prefix, value) => {
+            const classes = new Set(value.split(/\s+/).filter(Boolean));
+            if (enabled) classes.add(name); else classes.delete(name);
+            return prefix + [...classes].join(' ');
+          });
+        } },
+      };
+    },
+    querySelector(selector) { return selector === '.gift-reveal' ? shell : selector === '.reveal-caption' ? caption : null; },
+    replaceChildren() { html = ''; shell = null; },
+  };
+}
+
 function client({ reduced = false } = {}) {
   let time = 1000, id = 0;
   const timers = new Map();
-  const root = { innerHTML: '', replaceChildren() { this.innerHTML = ''; } };
+  const root = presentationRoot();
   const motion = { matches: reduced, addEventListener(_, listener) { this.change = listener; } };
   globalThis.window = { matchMedia: () => motion };
   globalThis.document = { hidden: false };
@@ -58,7 +91,7 @@ test('clients receiving a move at different times reveal and finish on the same 
     assert.match(c.root.innerHTML, /Opening together/);
     assert.doesNotMatch(c.root.innerHTML, /<h2>Surprise coffee/);
     c.advance(3949);
-    assert.match(c.root.innerHTML, /<h2>Opening…/);
+    assert.match(c.root.innerHTML, /<h2>Opening together…/);
     c.advance(3950);
     assert.match(c.root.innerHTML, /<h2>Surprise coffee/);
     c.advance(5999);
@@ -89,6 +122,25 @@ test('late or returning clients seek into an active reveal and never replay an e
   fresh.reveal.update(null, pending());
   assert.equal(fresh.reveal.active, false);
   assert.equal(fresh.completed.length, 0);
+});
+
+test('opening keeps one mounted card from the lead-in through unwrapping and fading out', () => {
+  const c = client();
+  const board = pending();
+  board.presentation.event.gift.imageUrl = 'https://example.com/gift.png';
+  c.reveal.update(null, board);
+  const shell = c.root.querySelector('.gift-reveal');
+  for (const time of [3000, 3950, 5750]) {
+    c.advance(time);
+    assert.equal(c.root.querySelector('.gift-reveal'), shell);
+    assert.equal(c.root.mounts, 1, 'The wrapping and loaded image must not be replaced between stages.');
+  }
+  assert.match(c.root.innerHTML, /is-unwrapped/);
+  assert.match(c.root.innerHTML, /is-leaving/);
+  assert.match(c.root.innerHTML, /--reveal-age:0ms/, 'Fading out must not seek the gift-pop animation a second time.');
+  c.advance(6000);
+  assert.equal(c.root.innerHTML, '');
+  assert.equal(c.completed.length, 1);
 });
 
 test('reduced motion retains the shared reveal moment and full turn hold', () => {

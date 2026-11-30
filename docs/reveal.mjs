@@ -34,13 +34,18 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
   function opening(event, stage) {
     const gift = event.gift;
     const image = safeUrl(gift.imageUrl);
-    const revealed = ['revealed', 'leaving'].includes(stage);
     const confetti = Array.from({ length: 42 }, (_, i) => {
       const angle = (i * 137.5) * Math.PI / 180;
       const distance = 125 + (i % 7) * 22;
       return `<i style="--x:${Math.round(Math.cos(angle) * distance)}px;--y:${Math.round(Math.sin(angle) * distance - 75)}px;--spin:${(i % 2 ? 1 : -1) * (180 + i * 21)}deg;--delay:${i % 6 * 24}ms;--color:${['#edc769','#cb5949','#3e6657','#ed947d','#a6c1bc'][i % 5]}"></i>`;
     }).join('');
-    return `<div class="reveal-card"><p class="reveal-eyebrow">GIFT ${String(gift.number).padStart(2, '0')} · A LITTLE MOMENT OF MYSTERY</p><div class="reveal-stage" aria-hidden="true"><div class="reveal-glow"></div><div class="gift-art pattern${gift.pattern} reveal-package">${present()}</div><div class="reveal-gift">${image ? `<img src="${escape(image)}" alt="" referrerpolicy="no-referrer">` : `<span class="gift-illustration">${giftEmoji(gift.title)}</span>`}</div><div class="reveal-confetti">${confetti}</div></div><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true">${revealed ? `<p class="reveal-eyebrow">LOOK WHAT’S INSIDE!</p><h2>${escape(gift.title)}</h2>` : `<h2>${stage === 'waiting' ? 'Opening together…' : 'Opening…'}</h2><p>${stage === 'waiting' ? 'Getting everyone ready for the surprise.' : 'What’s under the wrapping?'}</p>`}</div></div>`;
+    return `<div class="reveal-card"><p class="reveal-eyebrow">GIFT ${String(gift.number).padStart(2, '0')} · A LITTLE MOMENT OF MYSTERY</p><div class="reveal-stage" aria-hidden="true"><div class="reveal-glow"></div><div class="gift-art pattern${gift.pattern} reveal-package">${present()}</div><div class="reveal-gift">${image ? `<img src="${escape(image)}" alt="" referrerpolicy="no-referrer">` : `<span class="gift-illustration">${giftEmoji(gift.title)}</span>`}</div><div class="reveal-confetti">${confetti}</div></div><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true">${openingCaption(gift, stage)}</div></div>`;
+  }
+
+  function openingCaption(gift, stage) {
+    return ['revealed', 'leaving'].includes(stage)
+      ? `<p class="reveal-eyebrow">LOOK WHAT’S INSIDE!</p><h2>${escape(gift.title)}</h2>`
+      : `<h2>Opening together…</h2><p>${stage === 'waiting' ? 'Getting everyone ready for the surprise.' : 'What’s under the wrapping?'}</p>`;
   }
 
   function transfer(event, stage) {
@@ -64,16 +69,31 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
     if (stage === 'finished') { finish(); return; }
     const key = `${stage}:${motion.matches}`;
     if (force || painted !== key) {
-      painted = key;
+      const previousStage = painted.split(':')[0];
+      const keepOpening = !force && current.event.kind === 'open' && !motion.matches && painted.endsWith(':false');
       const elapsed = Math.max(0, time - current.startsAt);
       const revealAge = Math.max(0, time - current.revealsAt);
       const exitAge = Math.max(0, time - (current.endsAt - 250));
       const event = current.event;
       const revealed = ['revealed', 'leaving'].includes(stage);
+      if (keepOpening) {
+        const shell = root.querySelector('.gift-reveal');
+        // Keep the card, image and wrapping mounted. Only seek an animation
+        // when it first starts; changing its delay later would make it jump.
+        if (previousStage === 'waiting') shell.style.setProperty('--elapsed', `${elapsed}ms`);
+        if (revealed && !['revealed', 'leaving'].includes(previousStage)) shell.style.setProperty('--reveal-age', `${revealAge}ms`);
+        if (stage === 'leaving') shell.style.setProperty('--exit-age', `${exitAge}ms`);
+        if (stage !== 'leaving') root.querySelector('.reveal-caption').innerHTML = openingCaption(event.gift, stage);
+        shell.classList.toggle('is-waiting', stage === 'waiting');
+        shell.classList.toggle('is-unwrapped', revealed);
+        shell.classList.toggle('is-leaving', stage === 'leaving');
+      } else {
       const content = motion.matches
         ? `<div class="reveal-card"><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true"><h2>${revealed ? event.kind === 'open' ? escape(event.gift.title) : escape(transferAnnouncement(event)) : 'A moment together…'}</h2><p>${revealed ? 'The next turn will begin in a moment.' : 'Waiting for the shared reveal.'}</p></div></div>`
         : event.kind === 'open' ? opening(event, stage) : transfer(event, stage);
       root.innerHTML = `<section class="gift-reveal synchronized ${event.kind !== 'open' ? 'transfer-reveal' : ''} ${stage === 'waiting' ? 'is-waiting' : ''} ${revealed ? 'is-unwrapped' : ''} ${stage === 'leaving' ? 'is-leaving' : ''}" aria-label="${event.kind === 'open' ? 'Gift opening' : 'Gift transfer'}" style="--elapsed:${elapsed}ms;--reveal-age:${revealAge}ms;--exit-age:${exitAge}ms">${content}</section>`;
+      }
+      painted = key;
     }
     const next = [current.startsAt, current.revealsAt, current.endsAt - 250, current.endsAt].find(deadline => deadline > time);
     timer = schedule(refresh, Math.max(1, next - time));
