@@ -13,13 +13,15 @@ const HOST_KEY = 'test-only-host-key-that-is-not-a-production-secret';
 const PHRASE = 'test only festive penguins';
 
 function harness({ store = new MemoryStore(), env = {}, now = () => Date.now() } = {}) {
+  let elapsed = 0;
   return {
     store,
+    advanceTo(deadline) { elapsed = Math.max(elapsed, deadline - now()); },
     async request(method, path, body, token, extraHeaders = {}) {
       const headers = { 'Content-Type': 'application/json', 'cf-connecting-ip': '192.0.2.10', ...extraHeaders };
       if (token) headers.Authorization = `Bearer ${token}`;
       const request = new Request(`https://game.example${path}`, { method, headers, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) });
-      const response = await handleApi(request, { store, env: { HOST_KEY, ALLOWED_ORIGINS: 'https://team.example', ...env }, now: now(), engineContext: { shuffle: values => values } });
+      const response = await handleApi(request, { store, env: { HOST_KEY, ALLOWED_ORIGINS: 'https://team.example', ...env }, now: now() + elapsed, engineContext: { shuffle: values => values } });
       const text = await response.text();
       return { status: response.status, headers: response.headers, data: response.headers.get('content-type')?.includes('application/json') ? JSON.parse(text) : text };
     },
@@ -52,7 +54,14 @@ async function state(h, session) {
 
 async function act(h, session, action, options = {}) {
   const current = options.version ?? (await state(h, session)).version;
-  return h.request('POST', `/api/rooms/${session.roomId}/actions`, { requestId: options.requestId ?? randomUUID(), expectedVersion: current, ...action }, session.token);
+  const result = await h.request('POST', `/api/rooms/${session.roomId}/actions`, { requestId: options.requestId ?? randomUUID(), expectedVersion: current, ...action }, session.token);
+  // Existing game-flow tests move to the end of each presentation without a
+  // real sleep. Timing tests opt out and exercise the locked interval itself.
+  if (options.wait !== false && result.status === 200 && ['open', 'steal'].includes(action.type) && result.data.state.presentation) {
+    h.advanceTo(result.data.state.presentation.endsAt);
+    result.data.state = await state(h, session);
+  }
+  return result;
 }
 
 async function ready(h, overrides = {}) {
@@ -62,6 +71,103 @@ async function ready(h, overrides = {}) {
   assert.equal((await act(h, player, { type: 'gift', title: 'A secret guest gift', description: 'Secret guest description', url: 'https://example.com/guest-secret', imageUrl: 'https://example.com/guest-secret.png' })).status, 200);
   return { host, player };
 }
+
+test('all viewers share a persisted opening deadline, and neither guests nor host proxies can move early', async () => {
+  const h = harness({ now: () => 10000 });
+  const { host, player } = await ready(h);
+  await act(h, host, { type: 'start' });
+  const before = await state(h, host);
+  const options = { wait: false, requestId: randomUUID(), version: before.version };
+  const move = { type: 'open', giftId: before.gifts[0].id };
+  const opened = await act(h, host, move, options);
+  const pending = opened.data.state;
+  assert.equal(pending.presentation.startsAt, 12000);
+  assert.equal(pending.presentation.endsAt, 15000);
+  assert.equal(pending.gifts[0].opened, false, 'The board must not spoil the reveal.');
+  assert.equal(pending.gifts[0].title, null);
+  assert.equal(pending.activePlayerId, before.activePlayerId);
+  assert.deepEqual(pending.history, before.history);
+  const guestView = await h.request('GET', `/api/rooms/${host.roomId}`, undefined, player.token, { Origin: 'https://team.example' });
+  assert.deepEqual(guestView.data.state.presentation, pending.presentation);
+  assert.ok(guestView.headers.get('access-control-expose-headers').includes('X-Server-Time'));
+  assert.equal(guestView.headers.get('x-server-received'), '10000');
+  assert.ok(Number(guestView.headers.get('x-server-time')) >= 10000);
+  assert.ok(!JSON.stringify(pending.presentation).includes('guest-secret'));
+  const stored = await h.store.getRoom(host.roomId);
+  assert.equal(stored.game.gifts[0].opened, true, 'The committed move survives host loss.');
+  h.advanceTo(14999);
+  assert.deepEqual((await act(h, host, move, options)).data.state.presentation, pending.presentation, 'A duplicate cannot extend the deadline.');
+  for (const [session, action] of [[player, { type: 'open', giftId: before.gifts[1].id }],
+    [host, { type: 'open', giftId: before.gifts[1].id, asPlayerId: player.playerId }], [host, { type: 'pass' }]]) {
+    const denied = await act(h, session, action, { wait: false });
+    assert.equal(denied.status, 409);
+    assert.equal(denied.data.error.code, 'presentation_in_progress');
+  }
+  assert.equal((await state(h, host)).version, pending.version);
+  h.advanceTo(15000);
+  const released = await state(h, player);
+  assert.equal(released.presentation, null);
+  assert.equal(released.version, pending.version, 'Time releases the presentation without a new write.');
+  assert.equal(released.activePlayerId, player.playerId);
+  assert.equal(released.gifts[0].ownerId, host.playerId);
+  assert.equal((await act(h, player, { type: 'steal', giftId: before.gifts[0].id }, { wait: false })).status, 200);
+});
+
+test('steal timing survives host recovery and pause, while undo cancels the hold', async () => {
+  const h = harness({ now: () => 20000 });
+  const { host, player } = await ready(h);
+  await act(h, host, { type: 'start' });
+  const giftId = (await state(h, host)).gifts[0].id;
+  await act(h, host, { type: 'open', giftId });
+  const stolen = await act(h, player, { type: 'steal', giftId }, { wait: false });
+  const pending = stolen.data.state.presentation;
+  assert.equal(pending.event.kind, 'steal');
+  assert.equal(pending.event.nextPlayerId, host.playerId);
+  assert.equal(stolen.data.state.gifts[0].ownerId, host.playerId);
+  const recovered = (await recoverHost(h, host)).data;
+  assert.deepEqual(recovered.state.presentation, pending);
+  assert.deepEqual((await act(h, recovered, { type: 'pause' })).data.state.presentation, pending);
+  h.advanceTo(pending.endsAt);
+  assert.equal((await state(h, player)).paused, true);
+  assert.equal((await state(h, player)).presentation, null);
+  assert.equal((await act(h, recovered, { type: 'open', giftId: recovered.state.gifts[1].id })).status, 409);
+  await act(h, recovered, { type: 'resume' });
+  await act(h, recovered, { type: 'undo' });
+  const again = await act(h, player, { type: 'steal', giftId }, { wait: false });
+  assert.notEqual(again.data.state.presentation.id, pending.id);
+  const undone = await act(h, recovered, { type: 'undo' });
+  assert.equal(undone.data.state.presentation, null);
+  assert.equal(undone.data.state.gifts[0].ownerId, host.playerId);
+  assert.equal((await act(h, player, { type: 'open', giftId: undone.data.state.gifts[1].id }, { wait: false })).status, 200);
+  const ended = await act(h, recovered, { type: 'end' });
+  assert.equal(ended.data.state.presentation, null);
+  assert.equal(ended.data.state.phase, 'finished');
+});
+
+test('final and Chaos swaps hold both ownership changes and results until the deadline', async () => {
+  for (const finishMode of ['classic', 'chaos']) {
+    const h = harness({ now: () => 30000 });
+    const { host, player } = await ready(h, { rules: { finishMode, maxSteals: 1, finalSwap: true } });
+    await act(h, host, { type: 'start' });
+    const ids = (await state(h, host)).gifts.map(gift => gift.id);
+    await act(h, host, { type: 'open', giftId: ids[0] });
+    await act(h, player, { type: 'open', giftId: ids[1] });
+    const swapped = (await act(h, host, { type: 'steal', giftId: ids[1] }, { wait: false })).data.state;
+    assert.equal(swapped.presentation.event.kind, 'swap');
+    assert.equal(swapped.presentation.event.moves.length, 2);
+    assert.equal(swapped.presentation.event.finished, true);
+    assert.equal(swapped.phase, finishMode === 'classic' ? 'final' : 'chaos');
+    assert.deepEqual(swapped.results, []);
+    assert.equal(swapped.gifts[0].ownerId, host.playerId);
+    assert.equal((await h.request('GET', `/api/rooms/${host.roomId}/export`, undefined, host.token)).status, 409);
+    h.advanceTo(swapped.presentation.endsAt);
+    const ended = await state(h, player);
+    assert.equal(ended.phase, 'finished');
+    assert.equal(ended.gifts[0].ownerId, player.playerId);
+    assert.equal(ended.presentation, null);
+    assert.equal((await h.request('GET', `/api/rooms/${host.roomId}/export`, undefined, host.token)).status, 200);
+  }
+});
 
 test('production creation fails closed without host key and rejects wrong credentials', async () => {
   const missing = harness({ env: { HOST_KEY: '' } });
@@ -367,7 +473,7 @@ test('host recovery merges with a guest move committed during credential rotatio
   let guestGame;
   h.store.saveRoom = async (updated, expectedVersion) => {
     if (!guestGame && updated.requests.at(-1)?.type === 'recover-host') {
-      assert.equal((await act(h, player, { type: 'open', giftId: board.gifts.find(gift => !gift.opened).id })).status, 200);
+      assert.equal((await act(h, player, { type: 'open', giftId: board.gifts.find(gift => !gift.opened).id }, { wait: false })).status, 200);
       guestGame = (await h.store.getRoom(host.roomId)).game;
     }
     return save(updated, expectedVersion);
@@ -375,7 +481,10 @@ test('host recovery merges with a guest move committed during credential rotatio
   const restored = await recoverHost(h, host);
   assert.equal(restored.status, 200);
   assert.deepEqual((await h.store.getRoom(host.roomId)).game, guestGame);
-  assert.equal(restored.data.state.phase, 'final');
+  assert.equal(restored.data.state.presentation.event.kind, 'open');
+  assert.deepEqual(restored.data.state.presentation, (await state(h, player)).presentation);
+  h.advanceTo(restored.data.state.presentation.endsAt);
+  assert.equal((await state(h, restored.data)).phase, 'final');
   assert.equal((await state(h, player)).phase, 'final');
 });
 

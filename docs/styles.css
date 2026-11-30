@@ -35,7 +35,18 @@
 @keyframes gift-glow{to{opacity:1;transform:scale(1.4)}}
 @keyframes gift-caption{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 @keyframes confetti-burst{0%{opacity:0;transform:translate(0,0) rotate(0)}10%{opacity:1}70%{opacity:1}100%{opacity:0;transform:translate(var(--x),calc(var(--y) + 115px)) rotate(var(--spin))}}
-@media(prefers-reduced-motion:reduce){#reveal-root{display:none}}
+/* Seek CSS animations to the shared timeline when a client arrives late. */
+.synchronized{animation-delay:calc(0ms - var(--elapsed))}
+.synchronized.is-waiting .reveal-package{animation:none}
+.synchronized .reveal-stage .reveal-package{animation-delay:calc(0ms - var(--elapsed))}
+.synchronized.is-unwrapped .reveal-package .present:after,.synchronized.is-unwrapped .reveal-package .bow,.synchronized.is-unwrapped .reveal-glow,.synchronized.is-unwrapped .reveal-caption{animation-delay:calc(0ms - var(--reveal-age))}
+.synchronized.is-unwrapped .reveal-stage .reveal-package{animation-delay:calc(150ms - var(--reveal-age))}
+.synchronized.is-unwrapped .reveal-gift{animation-delay:calc(120ms - var(--reveal-age))}
+.synchronized.is-unwrapped .reveal-confetti i{animation-delay:calc(var(--delay) - var(--reveal-age))}
+.synchronized .transfer-parcel{animation-delay:calc(150ms - var(--elapsed))}
+.synchronized .transfer-recipient .transfer-avatar{animation-delay:calc(900ms - var(--elapsed))}
+.synchronized .transfer-next.is-ready{animation-delay:calc(0ms - var(--reveal-age))}
+.synchronized.is-leaving{animation-delay:calc(0ms - var(--exit-age))}
 @media(max-height:540px){.reveal-card{padding:16px 20px}.reveal-stage{height:135px;margin:0 0 8px}.reveal-caption{min-height:65px}.reveal-gift{width:110px;height:110px}}
 
 .transfer-card{width:min(100%,460px);max-height:calc(100dvh - 32px);overflow:auto;padding:26px 24px}

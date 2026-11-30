@@ -23,6 +23,7 @@ Each participant submits a gift title and can add a description, shopping link, 
 - Automatic board updates, pause/resume, host play on behalf of an absent player, undo, and early finish.
 - A brief animated unwrapping and confetti reveal for everyone watching, with a simple message for reduced-motion preferences. Refreshing or rejoining does not replay old openings.
 - Steals show the gift moving between named players and hand the turn back to the displaced player. Chaos and final swaps show both transfers and the correct next turn or results. Reduced-motion users receive the same information without animation.
+- Openings and steals share a persisted server timeline: a two-second lead-in, then the animation and handoff. The server blocks the next move until it ends. Reconnecting viewers join in progress, and absent viewers never stall the party. Reduced-motion users reveal the text on the same schedule. Exact frame alignment still depends on network and browser scheduling.
 - Persistent room state and CSV results export.
 - Responsive keyboard-accessible interface and a local practice mode.
 

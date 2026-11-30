@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServerClock } from '../public/timeline.mjs';
+import { createGiftReveal } from '../public/reveal.mjs';
+
+test('server clock corrects different device clocks and ignores slower samples', () => {
+  let a = 500, b = 9000;
+  const first = createServerClock(() => a, () => 999999999);
+  const second = createServerClock(() => b, () => -999999999);
+  // Each request spends 80ms in server processing and 20ms in transit.
+  first.sample(400, 500, 100010, 100090);
+  second.sample(8900, 9000, 100010, 100090);
+  assert.equal(first.now(), 100100);
+  assert.equal(second.now(), first.now());
+  first.sample(0, 500, 100080, 100090); // Large asymmetric latency, less reliable.
+  assert.equal(first.now(), second.now());
+  a += 3000; b += 3000;
+  assert.equal(first.now(), 103100);
+  assert.equal(second.now(), 103100);
+});
+
+function client({ reduced = false } = {}) {
+  let time = 1000, id = 0;
+  const timers = new Map();
+  const root = { innerHTML: '', replaceChildren() { this.innerHTML = ''; } };
+  const motion = { matches: reduced, addEventListener(_, listener) { this.change = listener; } };
+  globalThis.window = { matchMedia: () => motion };
+  globalThis.document = { hidden: false };
+  const completed = [];
+  const reveal = createGiftReveal({ root, escape: String, safeUrl: value => value, giftEmoji: () => '🎁',
+    present: () => '<span>Wrapped</span>', initials: name => name[0], now: () => time,
+    schedule(fn, ms) { timers.set(++id, { fn, at: time + ms }); return id; }, cancel(id) { timers.delete(id); },
+    onComplete: event => completed.push(event),
+  });
+  return { root, reveal, motion, completed,
+    advance(to) {
+      for (;;) {
+        const next = [...timers.entries()].filter(([, task]) => task.at <= to).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next) break;
+        time = next[1].at; timers.delete(next[0]); next[1].fn();
+      }
+      time = to;
+    },
+  };
+}
+
+const pending = () => ({ id: 'room', version: 7, myId: 'sam', presentation: {
+  id: 'move-1', startsAt: 3000, revealsAt: 3950, endsAt: 6000,
+  event: { kind: 'open', gift: { id: 'gift', title: 'Surprise coffee', number: 2, pattern: 1 } },
+} });
+
+test('clients receiving a move at different times reveal and finish on the same schedule', () => {
+  const first = client(), second = client();
+  first.reveal.update(null, pending());
+  second.advance(2700);
+  second.reveal.update(null, pending());
+  for (const c of [first, second]) {
+    assert.match(c.root.innerHTML, /Opening together/);
+    assert.doesNotMatch(c.root.innerHTML, /<h2>Surprise coffee/);
+    c.advance(3949);
+    assert.match(c.root.innerHTML, /<h2>Opening…/);
+    c.advance(3950);
+    assert.match(c.root.innerHTML, /<h2>Surprise coffee/);
+    c.advance(5999);
+    assert.equal(c.reveal.active, true);
+    c.advance(6000);
+    assert.equal(c.reveal.active, false);
+    assert.equal(c.completed.length, 1);
+  }
+});
+
+test('late or returning clients seek into an active reveal and never replay an expired move', () => {
+  const c = client();
+  c.advance(4300);
+  c.reveal.update(null, pending());
+  assert.match(c.root.innerHTML, /--elapsed:1300ms/);
+  assert.match(c.root.innerHTML, /--reveal-age:350ms/);
+  assert.match(c.root.innerHTML, /<h2>Surprise coffee/);
+  c.reveal.clear(); // Tab hidden, then shown again during the same move.
+  c.advance(4800);
+  c.reveal.update(pending(), pending());
+  assert.match(c.root.innerHTML, /--elapsed:1800ms/);
+  c.advance(6000);
+  c.reveal.update(pending(), pending());
+  assert.equal(c.root.innerHTML, '');
+  assert.equal(c.completed.length, 1);
+  const fresh = client();
+  fresh.advance(6100);
+  fresh.reveal.update(null, pending());
+  assert.equal(fresh.reveal.active, false);
+  assert.equal(fresh.completed.length, 0);
+});
+
+test('reduced motion retains the shared reveal moment and full turn hold', () => {
+  const c = client({ reduced: true });
+  c.reveal.update(null, pending());
+  assert.doesNotMatch(c.root.innerHTML, /Surprise coffee/);
+  c.advance(3950);
+  assert.match(c.root.innerHTML, /Surprise coffee/);
+  c.motion.matches = false; c.motion.change();
+  assert.match(c.root.innerHTML, /is-unwrapped/);
+  c.advance(5999);
+  assert.equal(c.reveal.active, true);
+  c.advance(6000);
+  assert.equal(c.completed.length, 1);
+});
+
+test('undo cancels pending timers and a duplicate poll never restarts the animation', () => {
+  const c = client();
+  const board = pending();
+  c.reveal.update(null, board);
+  c.advance(3200);
+  const markup = c.root.innerHTML;
+  c.reveal.update(board, board);
+  assert.equal(c.root.innerHTML, markup);
+  c.reveal.update(board, { ...board, version: 8, presentation: null });
+  assert.equal(c.reveal.active, false);
+  c.advance(10000);
+  assert.equal(c.completed.length, 0);
+  assert.equal(c.root.innerHTML, '');
+});

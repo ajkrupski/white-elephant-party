@@ -1,4 +1,5 @@
 import { applyAction, createGame, getPublicState, GameError } from '../shared/game.mjs';
+import { createPresentation, presentationActive, presentationState } from '../public/timeline.mjs';
 
 const DAY = 86_400_000;
 const BODY_LIMIT = 16_384;
@@ -94,8 +95,8 @@ async function readJson(request) {
   } catch { throw new ApiError('invalid_json', 'The request body must be a JSON object.'); }
 }
 
-function publicState(room, viewerId) {
-  return { ...getPublicState(room.game, viewerId), version: room.version };
+function publicState(room, viewerId, now) {
+  return presentationState({ ...getPublicState(room.game, viewerId), version: room.version }, room.presentation, now);
 }
 
 function corsOrigin(request, env) {
@@ -164,7 +165,7 @@ async function route(request, { store, env, now, engineContext }) {
     };
     await store.purgeExpired(now);
     if (!await store.createRoom(room)) throw new ApiError('conflict', 'Please try creating the party again.', 409);
-    return json({ roomId: id, token, playerId, state: publicState(room, playerId) }, 201);
+    return json({ roomId: id, token, playerId, state: publicState(room, playerId, now) }, 201);
   }
 
   const match = /^\/api\/rooms\/([a-f0-9]{24})(?:\/(join|actions|export|recover-host))?$/.exec(pathname);
@@ -204,7 +205,7 @@ async function route(request, { store, env, now, engineContext }) {
         if (!equalHash(tokenHash, room.auth.players[playerId])) {
           throw new ApiError('recovery_superseded', 'Host access was recovered more recently. Start a new recovery to use this browser.', 409);
         }
-        return json({ roomId, token, playerId, state: publicState(room, playerId) });
+        return json({ roomId, token, playerId, state: publicState(room, playerId, now) });
       }
       const updated = structuredClone(room);
       updated.auth.players[playerId] = tokenHash;
@@ -212,7 +213,7 @@ async function route(request, { store, env, now, engineContext }) {
       updated.requests = [...room.requests, { id: body.requestId, actorId: playerId, fingerprint, type: 'recover-host' }].slice(-512);
       // Only the host credential changes. Preserve all gameplay and guest sessions,
       // retrying against the latest room if a guest acts during recovery.
-      if (await store.saveRoom(updated, room.version)) return json({ roomId, token, playerId, state: publicState(updated, playerId) });
+      if (await store.saveRoom(updated, room.version)) return json({ roomId, token, playerId, state: publicState(updated, playerId, now) });
       room = await store.getRoom(roomId);
     }
     throw new ApiError('version_conflict', 'The party is busy. Please try recovering host access again.', 409);
@@ -241,7 +242,7 @@ async function route(request, { store, env, now, engineContext }) {
       updated.game = applyAction(room.game, room.game.hostId, { type: 'join', playerId, name }, engineContext);
       updated.version++;
       updated.auth.players[playerId] = tokenHash;
-      if (await store.saveRoom(updated, room.version)) return json({ roomId, token, playerId, state: publicState(updated, playerId) }, 201);
+      if (await store.saveRoom(updated, room.version)) return json({ roomId, token, playerId, state: publicState(updated, playerId, now) }, 201);
       room = await store.getRoom(roomId);
       if (!room) break;
     }
@@ -252,12 +253,13 @@ async function route(request, { store, env, now, engineContext }) {
   if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
   const auth = await authenticate(request, room, store, ip, now);
 
-  if (!resource && request.method === 'GET') return json({ state: publicState(room, auth.playerId) });
+  if (!resource && request.method === 'GET') return json({ state: publicState(room, auth.playerId, now) });
 
   if (resource === 'export' && request.method === 'GET') {
     if (auth.playerId !== room.game.hostId) throw new ApiError('forbidden', 'Only the host can export the results.', 403);
     if (room.game.phase !== 'finished') throw new ApiError('not_finished', 'Results can be exported after the party finishes.', 409);
-    const state = publicState(room, auth.playerId);
+    if (presentationActive(room.presentation, now)) throw new ApiError('presentation_in_progress', 'Wait for the last gift to finish changing hands.', 409);
+    const state = publicState(room, auth.playerId, now);
     const rows = [['Gift', 'Given by', 'Won by', 'Gift link'], ...state.results.map(result => [result.title, result.giverName, result.winnerName, result.url])];
     return new Response('\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n', {
       headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="white-elephant-results.csv"' },
@@ -285,9 +287,9 @@ async function route(request, { store, env, now, engineContext }) {
         if (!equalHash(await digest(token), room.auth.players[prior.playerId])) {
           throw new ApiError('recovery_superseded', 'A newer recovery link was issued for this player.', 409);
         }
-        return json({ state: publicState(room, auth.playerId), recoveryToken: token, playerId: prior.playerId });
+        return json({ state: publicState(room, auth.playerId, now), recoveryToken: token, playerId: prior.playerId });
       }
-      return json({ state: publicState(room, auth.playerId) });
+      return json({ state: publicState(room, auth.playerId, now) });
     }
     if (body.expectedVersion !== room.version) throw new ApiError('version_conflict', 'The game has changed. Refreshing the board—please try your action again.', 409);
 
@@ -302,7 +304,14 @@ async function route(request, { store, env, now, engineContext }) {
       updated.auth.players[action.playerId] = await digest(token);
       extra = { recoveryToken: token, playerId: action.playerId };
     } else {
+      if (['open', 'steal', 'pass'].includes(action.type) && presentationActive(room.presentation, now)) {
+        throw new ApiError('presentation_in_progress', 'Everyone is watching this move. The next turn starts when it finishes.', 409,
+          { 'Retry-After': String(Math.ceil((room.presentation.endsAt - now) / 1000)) });
+      }
       updated.game = applyAction(room.game, auth.playerId, action, engineContext);
+      if (['open', 'steal'].includes(action.type)) {
+        updated.presentation = createPresentation(getPublicState(room.game, auth.playerId), getPublicState(updated.game, auth.playerId), now, body.requestId);
+      } else if (['undo', 'end'].includes(action.type)) updated.presentation = null;
       if (action.type === 'remove') delete updated.auth.players[action.playerId];
     }
     updated.version++;
@@ -315,11 +324,11 @@ async function route(request, { store, env, now, engineContext }) {
         if (action.type === 'recover' && !equalHash(await digest(extra.recoveryToken), latest.auth.players[action.playerId])) {
           throw new ApiError('recovery_superseded', 'A newer recovery link was issued for this player.', 409);
         }
-        return json({ state: publicState(latest, auth.playerId), ...extra });
+        return json({ state: publicState(latest, auth.playerId, now), ...extra });
       }
       throw new ApiError('version_conflict', 'Someone else acted first. Refreshing the board—please try again.', 409);
     }
-    return json({ state: publicState(updated, auth.playerId), ...extra });
+    return json({ state: publicState(updated, auth.playerId, now), ...extra });
   }
 
   throw new ApiError('method_not_allowed', 'This request method is not supported.', 405);
@@ -327,6 +336,7 @@ async function route(request, { store, env, now, engineContext }) {
 
 /** Shared Worker and local HTTP entry point. Does not serve static assets. */
 export async function handleApi(request, { store, env = {}, now = Date.now(), engineContext = {} } = {}) {
+  const receivedAt = Date.now();
   if (!new URL(request.url).pathname.startsWith('/api/')) return null;
   let origin = null;
   let response;
@@ -344,6 +354,8 @@ export async function handleApi(request, { store, env = {}, now = Date.now(), en
     }
   }
   response.headers.set('Cache-Control', 'no-store, private');
+  response.headers.set('X-Server-Received', String(now));
+  response.headers.set('X-Server-Time', String(now + Math.max(0, Date.now() - receivedAt)));
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('Referrer-Policy', 'no-referrer');
   response.headers.set('Vary', 'Origin');
@@ -351,7 +363,7 @@ export async function handleApi(request, { store, env = {}, now = Date.now(), en
     response.headers.set('Access-Control-Allow-Origin', origin);
     response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    response.headers.set('Access-Control-Expose-Headers', 'Content-Disposition, Retry-After');
+    response.headers.set('Access-Control-Expose-Headers', 'Content-Disposition, Retry-After, X-Server-Received, X-Server-Time');
     response.headers.set('Access-Control-Max-Age', '600');
   }
   return response;

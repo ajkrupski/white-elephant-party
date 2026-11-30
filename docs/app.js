@@ -1,5 +1,6 @@
 import { createGame, applyAction, getPublicState } from './game.mjs';
 import { createGiftReveal } from './reveal.mjs';
+import { createPresentation, presentationState, createServerClock } from './timeline.mjs';
 
 const app = document.querySelector('#app');
 const modalRoot = document.querySelector('#modal-root');
@@ -28,7 +29,8 @@ let recoverValue = '';
 let hostRecoveryRequestId = null;
 let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', ending: 'classic' }, hostRecovery: {}, gift: {} };
 let giftDraftRoom = null;
-const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, present, initials, onComplete: finishGiftPresentation, announce: toast });
+const serverClock = createServerClock();
+const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, present, initials, now: () => practice ? Date.now() : serverClock.now(), onComplete: finishGiftPresentation });
 
 const paths = {
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
@@ -73,7 +75,7 @@ function isChaosFinish() { return state?.rules.finishMode === 'chaos'; }
 function endingLabel() { return isChaosFinish() ? 'Chaos finish' : state?.rules.finalSwap ? 'Classic final swap' : 'No final swap'; }
 function practiceStorageKey() { return practiceMode === 'chaos' ? CHAOS_PRACTICE_KEY : PRACTICE_KEY; }
 function activeActor() { return practice || (state?.isHost && hostActing) ? state?.activePlayerId : state?.myId; }
-function canAct() { return !!(isGame() && !state.paused && activeActor() === state.activePlayerId && !busy && !giftReveal.active && connection !== 'offline'); }
+function canAct() { return !!(isGame() && !state.paused && !state.presentation && activeActor() === state.activePlayerId && !busy && !giftReveal.active && connection !== 'offline'); }
 function inviteUrl(id = roomId) { return `${location.origin}${location.pathname}${location.search}#room=${encodeURIComponent(id)}`; }
 
 function readStored(key) { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } }
@@ -226,7 +228,11 @@ function render() {
   document.title = state ? `${state.title} — White Elephant` : 'White Elephant — Good gifts. Great steals.';
 }
 
-function finishGiftPresentation(event) {
+async function finishGiftPresentation(event) {
+  const generation = routeGeneration;
+  if (practice) showPracticeState();
+  else await loadState({quiet:true});
+  if (generation !== routeGeneration) return;
   render();
   if (event?.kind !== 'steal' || giftReveal.active || state?.paused || modalRoot.firstChild
     || event.nextPlayerId !== state?.activePlayerId || activeActor() !== state?.activePlayerId) return;
@@ -240,6 +246,9 @@ function acceptState(next) {
   if (!next) return false;
   // A slower poll must never replace a newer action response.
   if (state?.id === next.id && Number.isFinite(state.version) && Number.isFinite(next.version) && next.version < state.version) return false;
+  // Presentation expiry changes the public view without incrementing revision.
+  // A pre-deadline poll arriving late must not restore an already released hold.
+  if (state?.id === next.id && state.version === next.version && !state.presentation && next.presentation) return false;
   if (giftDraftRoom !== next.id) {
     giftDraftRoom = next.id;
     drafts.gift = { title: next.myGift?.title || '', description: next.myGift?.description || '', url: next.myGift?.url || '', imageUrl: next.myGift?.imageUrl || '' };
@@ -259,7 +268,12 @@ async function request(path, options = {}) {
   const timeout = setTimeout(()=>controller.abort(), 15000);
   const headers = { 'Content-Type': 'application/json', ...(options.token ? {Authorization:`Bearer ${options.token}`} : {}) };
   try {
+    const sent = performance.now();
     const response = await fetch(`${API_BASE}${path}`, {method:options.method || 'GET',headers,body:options.body ? JSON.stringify(options.body) : undefined,signal:controller.signal,cache:'no-store'});
+    const received = performance.now();
+    if (response.headers.has('X-Server-Time') && response.headers.has('X-Server-Received')) {
+      serverClock.sample(sent, received, Number(response.headers.get('X-Server-Received')), Number(response.headers.get('X-Server-Time')));
+    }
     const result = await response.json().catch(()=>({}));
     if (!response.ok) { const e = new Error(result.error?.message || 'Something went wrong. Please try again.'); e.status = response.status; e.code = result.error?.code; throw e; }
     return result;
@@ -270,12 +284,16 @@ async function request(path, options = {}) {
 }
 
 async function loadState({quiet = false} = {}) {
-  if (practice || !roomId || !session?.token || busy) return;
+  if (practice) {
+    if (practiceGame) { showPracticeState(); render(); }
+    return;
+  }
+  if (!roomId || !session?.token || busy) return;
   const generation = routeGeneration;
   try {
     const result = await request(`/api/rooms/${encodeURIComponent(roomId)}`, {token:session.token});
     if (generation !== routeGeneration || busy) return;
-    const changed = !state || state.version !== result.state.version || connection !== 'connected';
+    const changed = !state || state.version !== result.state.version || state.presentation?.id !== result.state.presentation?.id || connection !== 'connected';
     connection = 'connected';
     acceptState(result.state);
     if (changed) render();
@@ -299,7 +317,7 @@ async function loadState({quiet = false} = {}) {
 function schedulePoll() {
   clearTimeout(pollTimer);
   if (practice || !roomId || !session?.token) return;
-  const interval = state?.phase === 'finished' ? 10000 : state?.phase === 'lobby' || state?.paused ? 3000 : 1000;
+  const interval = state?.presentation ? 1000 : state?.phase === 'finished' ? 10000 : state?.phase === 'lobby' || state?.paused ? 3000 : 1000;
   pollTimer = setTimeout(async()=>{if (!document.hidden) await loadState({quiet:true});schedulePoll();}, interval);
 }
 
@@ -325,7 +343,7 @@ function makePractice(mode = practiceMode) {
 
 function savePractice() { writeStored(practiceStorageKey(),practiceGame); }
 function showPracticeState() {
-  const next = getPublicState(practiceGame,'you');
+  const next = presentationState(getPublicState(practiceGame,'you'), practiceGame.presentation, Date.now());
   next.version = (state?.version || 0) + 1;
   acceptState(next);
 }
@@ -370,7 +388,7 @@ async function route() {
 
 async function doAction(type, payload = {}) {
   if (busy || !state) return;
-  if (giftReveal.active && ['open','steal','pass'].includes(type)) return;
+  if ((giftReveal.active || state.presentation) && ['open','steal','pass'].includes(type)) return;
   const generation = routeGeneration;
   const actionRoom = roomId;
   const actionToken = session?.token;
@@ -381,7 +399,10 @@ async function doAction(type, payload = {}) {
   render();
   try {
     if (practice) {
+      const previous = getPublicState(practiceGame,'you');
       practiceGame = applyAction(practiceGame,'you',action);
+      if (['open','steal'].includes(type)) practiceGame.presentation = createPresentation(previous, getPublicState(practiceGame,'you'), Date.now(), crypto.randomUUID());
+      else if (['undo','end'].includes(type)) practiceGame.presentation = null;
       savePractice(); showPracticeState();
     } else {
       const result = await request(`/api/rooms/${encodeURIComponent(actionRoom)}/actions`,{method:'POST',token:actionToken,body:{...action,requestId:crypto.randomUUID(),expectedVersion}});
@@ -400,7 +421,7 @@ async function doAction(type, payload = {}) {
       busy = false;
       await loadState({quiet:true});
       if (generation !== routeGeneration) return;
-      error = 'The party moved on while you were choosing. The board is up to date—please choose again.';
+      error = e.code === 'presentation_in_progress' ? e.message : 'The party moved on while you were choosing. The board is up to date—please choose again.';
     }
   } finally {
     if (generation === routeGeneration) { busy = false; render(); schedulePoll(); }

@@ -22,6 +22,13 @@ Vanilla ES modules in the browser. Node 18+ local dev server. A bundled Cloudfla
 - Errors `{error:{code,message}}` with appropriate 400/401/403/404/409/429. Version mismatch is 409, refetch state; preserve form text.
 - Set no-store for API responses. Production CORS allows configured `ALLOWED_ORIGINS` (comma separated), same origin, and localhost only in dev. CORS is not authorization.
 
+## Shared presentation timing
+The service atomically saves an opening or steal with `room.presentation`: a unique move ID, a public event, `startsAt`, `revealsAt`, `endsAt` (server epoch milliseconds), and the minimal public board fields from before that move. A two-second lead-in accommodates the one-second polls. Opening lasts 3 seconds; a steal/swap lasts 3.2 seconds. All viewers receive the same schedule. The public board, roster, history and results hold their prior values until `endsAt`; the presentation carries only the selected gift or the two already opened gifts involved in a swap. No unrelated unopened gift is exposed.
+
+`open`, `steal` and `pass` return `409 presentation_in_progress` with `Retry-After` before that deadline, including host proxies. Repeated request IDs return the original schedule. Undo and early finish cancel it; pause and credential recovery preserve it. Export waits for the final presentation. The deadline expires without a write or participant acknowledgements, so no absent client or host process can stall the game. The API's `presentation` field becomes `null` at expiry even when the revision stays unchanged; clients detect that and reject late snapshots that would reintroduce the old hold.
+
+`X-Server-Received` and `X-Server-Time` are exposed over CORS for clock calibration. Clients use the lowest-delay recent sample and a monotonic clock, schedule phases at absolute deadlines, and seek CSS animations using negative delays on late arrival. Returning clients join in progress and expired events do not replay. Reduced-motion views use the same reveal and finish deadlines. This is best-effort synchronization over HTTP, not a guarantee against arbitrarily late delivery or suspended browsers.
+
 ## Shared engine module exports
 - `createGame({id,title,hostId,hostName,rules})` returns game with host participant, `phase:'lobby'`, `paused:false`.
 - `applyAction(game, actorId, action, context = {})` returns a NEW game, throws `GameError` with `.code`, `.status`. Actor is server-authenticated. Context can supply `shuffle` for deterministic tests; default random shuffle at start.

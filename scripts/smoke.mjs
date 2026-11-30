@@ -47,7 +47,16 @@ const sessions=[host];
 for (const name of ['Smoke guest A','Smoke guest B']) sessions.push(await request('POST',path+'/join',{name,passphrase:phrase},null,201));
 await request('GET',path,null,null,401);
 await request('POST',path+'/join',{name:'Uninvited',passphrase:'incorrect phrase'},null,401);
-const state=async session=>(await request('GET',path,null,session.token)).state;
+async function state(session) {
+  const deadline = performance.now() + 20000;
+  let board = (await request('GET',path,null,session.token)).state;
+  while (board.presentation && performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    board = (await request('GET',path,null,session.token)).state;
+  }
+  assert.equal(board.presentation, null, 'The shared presentation must release the next turn without acknowledgements.');
+  return board;
+}
 async function act(session,type,payload={},options={}) {
   const current=await state(session);
   return request('POST',path+'/actions',{type,...payload,requestId:options.id||randomUUID(),expectedVersion:options.version??current.version},session.token,options.status||200);
@@ -65,6 +74,10 @@ const expectedVersion=board.version;
 await request('POST',path+'/actions',{type:'open',giftId:gift.id,requestId,expectedVersion},first.token);
 const duplicate=await request('POST',path+'/actions',{type:'open',giftId:gift.id,requestId,expectedVersion},first.token);
 assert.equal(duplicate.state.version,expectedVersion+1);
+assert.ok(duplicate.state.presentation, 'The opening has a persisted shared schedule.');
+const shared = (await request('GET',path,null,sessions.find(s=>s!==first).token)).state;
+assert.deepEqual(shared.presentation,duplicate.state.presentation);
+await request('POST',path+'/actions',{type:'open',giftId:board.gifts[1].id,asPlayerId:board.turnOrder[1],requestId:randomUUID(),expectedVersion:duplicate.state.version},host.token,409);
 await act(host,'pause',{}, {version:expectedVersion,status:409});
 board=await state(host);
 const second=byId[board.activePlayerId];
