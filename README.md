@@ -22,6 +22,7 @@ Each participant submits a gift title and can add a description, shopping link, 
 - Random turn order, 1–5 steals per gift, no immediate steal-back during regular play, and a choice of endings: classic final swap, Chaos finish, or no final swap.
 - Automatic board updates, pause/resume, host play on behalf of an absent player, undo, and early finish.
 - A brief animated unwrapping and confetti reveal for everyone watching, with a simple message for reduced-motion preferences. Refreshing or rejoining does not replay old openings.
+- Steals show the gift moving between named players and hand the turn back to the displaced player. Chaos and final swaps show both transfers and the correct next turn or results. Reduced-motion users receive the same information without animation.
 - Persistent room state and CSV results export.
 - Responsive keyboard-accessible interface and a local practice mode.
 

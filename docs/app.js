@@ -28,7 +28,7 @@ let recoverValue = '';
 let hostRecoveryRequestId = null;
 let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', ending: 'classic' }, hostRecovery: {}, gift: {} };
 let giftDraftRoom = null;
-const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, present, onComplete: render, announce: toast });
+const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, present, initials, onComplete: finishGiftPresentation, announce: toast });
 
 const paths = {
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
@@ -113,7 +113,7 @@ function footer() { return '<footer class="site-footer"><span>A little friendly 
 
 function participantNote(player) {
   if (state.phase === 'lobby') return player.giftSubmitted ? `${icon('check')} Gift is ready` : 'Choosing a gift…';
-  if (player.id === state.activePlayerId) return state.phase === 'chaos' ? 'Up next · must swap' : 'Up next · your moment';
+  if (player.id === state.activePlayerId) return state.phase === 'chaos' ? 'Up next · must swap' : state.phase === 'playing' && state.blockedGiftId ? 'Choosing again · gift stolen' : 'Up next · your moment';
   const held = state.gifts.find(g=>g.ownerId === player.id);
   if (state.phase === 'chaos' && held?.locked) return `${icon('lock')} Finished · gift locked`;
   return player.heldGiftId ? escape(giftName(player.heldGiftId)) : 'Waiting for a gift';
@@ -195,10 +195,12 @@ function board() {
   const active = state.players.find(p=>p.id === state.activePlayerId);
   const opened = state.gifts.filter(g=>g.opened).length;
   const chaos = state.phase === 'chaos';
+  const stolen = state.phase === 'playing' && state.gifts.find(gift => gift.id === state.blockedGiftId);
+  const nextChoice = mine ? 'Open' : acting ? `Make this move for ${name}: open` : `${name} chooses again: open`;
   const unlocked = state.gifts.filter(g=>g.opened && !g.locked).length;
-  const title = state.paused ? 'A little intermission.' : chaos ? `${mine ? 'Your' : `${name}’s`} turn to shake things up.` : state.phase === 'final' ? `${mine ? 'Your' : `${name}’s`} last little twist.` : mine ? 'Your moment to make a move.' : `${name}, you’re up.`;
-  const description = state.paused ? 'Your gifts are safe. The host will resume when everyone is ready.' : chaos ? `${acting && !mine ? `Make this move for ${name}. ` : ''}${mine || acting ? 'Swap this player’s unlocked gift with another unlocked gift.' : `${name} must swap with another unlocked gift.`} Both gain a steal. No passing—locked gift holders are finished.` : state.phase === 'final' ? 'Keep your gift, or make one final swap with an unlocked gift. Then it’s a wrap.' : acting ? `You’re making this move for ${name}. Unwrap a mystery or steal an unlocked favorite.` : mine ? 'Unwrap something unexpected, or steal an unlocked gift you’ve had your eye on.' : 'Follow along as the gifts find their people. Your turn is coming.';
-  return `<section class="turn-banner ${mine ? 'your-turn' : ''} ${chaos ? 'chaos' : ''} ${state.paused ? 'paused' : ''}" aria-live="polite"><div><p class="turn-label">${icon(state.paused ? 'pause' : chaos ? 'swap' : state.phase === 'final' ? 'crown' : 'gift')}${state.paused ? 'ON PAUSE' : chaos ? 'CHAOS FINISH · EVERY TURN IS A SWAP' : state.phase === 'final' ? 'THE FINAL SWAP' : 'THE FLOOR IS YOURS'}</p><h2>${escape(title)}</h2><p>${escape(description)}</p></div>${state.phase === 'final' && canAct() ? '<button class="btn" data-action="pass">Keep my gift</button>' : `<span class="turn-count">${chaos ? unlocked : active?.turnNumber || '✦'}<small>${chaos ? 'gifts still unlocked' : state.phase === 'final' ? 'one last choice' : `of ${state.players.length} players`}</small></span>`}</section><div class="board-heading"><h2>The gift table</h2><p>${chaos ? `${unlocked} unlocked · ${state.gifts.length - unlocked} locked` : `${opened} opened · ${state.gifts.length - opened} mysteries`}</p></div><div class="gift-grid">${state.gifts.map(giftCard).join('')}</div>`;
+  const title = state.paused ? 'A little intermission.' : chaos ? `${mine ? 'Your' : `${name}’s`} turn to shake things up.` : state.phase === 'final' ? `${mine ? 'Your' : `${name}’s`} last little twist.` : stolen ? mine ? 'You’re up again.' : `${name}, you’re up again.` : mine ? 'Your moment to make a move.' : `${name}, you’re up.`;
+  const description = state.paused ? 'Your gifts are safe. The host will resume when everyone is ready.' : chaos ? `${acting && !mine ? `Make this move for ${name}. ` : ''}${mine || acting ? 'Swap this player’s unlocked gift with another unlocked gift.' : `${name} must swap with another unlocked gift.`} Both gain a steal. No passing—locked gift holders are finished.` : state.phase === 'final' ? 'Keep your gift, or make one final swap with an unlocked gift. Then it’s a wrap.' : stolen ? `${playerName(stolen.ownerId)} stole “${stolen.title}”. ${nextChoice} a mystery or steal a different unlocked gift.` : acting ? `You’re making this move for ${name}. Unwrap a mystery or steal an unlocked favorite.` : mine ? 'Unwrap something unexpected, or steal an unlocked gift you’ve had your eye on.' : 'Follow along as the gifts find their people. Your turn is coming.';
+  return `<section class="turn-banner ${mine ? 'your-turn' : ''} ${chaos ? 'chaos' : ''} ${stolen ? 'stolen' : ''} ${state.paused ? 'paused' : ''}" aria-live="polite"><div><p class="turn-label">${icon(state.paused ? 'pause' : chaos || stolen ? 'swap' : state.phase === 'final' ? 'crown' : 'gift')}${state.paused ? 'ON PAUSE' : chaos ? 'CHAOS FINISH · EVERY TURN IS A SWAP' : state.phase === 'final' ? 'THE FINAL SWAP' : stolen ? 'STOLEN GIFT · CHOOSE AGAIN' : 'THE FLOOR IS YOURS'}</p><h2>${escape(title)}</h2><p>${escape(description)}</p></div>${state.phase === 'final' && canAct() ? '<button class="btn" data-action="pass">Keep my gift</button>' : `<span class="turn-count">${chaos ? unlocked : active?.turnNumber || '✦'}<small>${chaos ? 'gifts still unlocked' : state.phase === 'final' ? 'one last choice' : `of ${state.players.length} players`}</small></span>`}</section><div class="board-heading"><h2>The gift table</h2><p>${chaos ? `${unlocked} unlocked · ${state.gifts.length - unlocked} locked` : `${opened} opened · ${state.gifts.length - opened} mysteries`}</p></div><div class="gift-grid">${state.gifts.map(giftCard).join('')}</div>`;
 }
 
 function results() {
@@ -222,6 +224,16 @@ function render() {
     if (field) { field.focus({preventScroll:true}); try { field.setSelectionRange(focus.start, focus.end); } catch {} }
   }
   document.title = state ? `${state.title} — White Elephant` : 'White Elephant — Good gifts. Great steals.';
+}
+
+function finishGiftPresentation(event) {
+  render();
+  if (event?.kind !== 'steal' || giftReveal.active || state?.paused || modalRoot.firstChild
+    || event.nextPlayerId !== state?.activePlayerId || activeActor() !== state?.activePlayerId) return;
+  const banner = app.querySelector('.turn-banner');
+  banner?.setAttribute('tabindex', '-1');
+  banner?.focus({ preventScroll: true });
+  banner?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
 function acceptState(next) {

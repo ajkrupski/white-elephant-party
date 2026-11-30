@@ -1,6 +1,8 @@
-// Presentation only: the server has already saved the opening before this runs.
+import { getGiftTransitions, transitionStillApplies, transferAnnouncement } from './transitions.mjs';
+
+// Presentation only: the server has already saved the move before this runs.
 // Keep this outside the board so polling/rerenders cannot restart the animation.
-export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, onComplete, announce }) {
+export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, initials, onComplete, announce }) {
   // A cached HTML shell may outlive its JavaScript during a static-site deploy.
   if (!root) {
     root = document.createElement('div');
@@ -21,24 +23,27 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, on
   }
 
   function finish() {
+    const completed = current;
     timers.forEach(clearTimeout);
     timers = [];
     current = null;
     root.replaceChildren();
     playNext();
-    onComplete();
+    onComplete(completed);
   }
 
   function playNext() {
     if (current || !queue.length) return;
-    const gift = queue.shift();
+    const event = queue.shift();
     if (document.hidden) { clear(); return; }
     if (motion.matches) {
-      announce(`Unwrapped! ${gift.title}`);
+      announce(event.kind === 'open' ? `Unwrapped! ${event.gift.title}` : transferAnnouncement(event));
       queue = [];
       return;
     }
-    current = gift;
+    current = event;
+    if (event.kind !== 'open') { playTransfer(event); return; }
+    const gift = event.gift;
     const image = safeUrl(gift.imageUrl);
     const confetti = Array.from({ length: 42 }, (_, i) => {
       const angle = (i * 137.5) * Math.PI / 180;
@@ -55,28 +60,41 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, on
     timers.push(setTimeout(finish, 3000));
   }
 
+  function playTransfer(event) {
+    const rows = event.moves.map(move => {
+      const image = safeUrl(move.gift.imageUrl);
+      return `<div class="transfer-row"><h3>${escape(move.gift.title)}</h3><div class="transfer-path"><div class="transfer-person"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.fromName))}</span><small>From</small><strong>${escape(move.fromName)}</strong></div><div class="transfer-lane" aria-hidden="true"><span class="transfer-arrow">→</span><span class="transfer-parcel">${image ? `<img src="${escape(image)}" alt="" referrerpolicy="no-referrer">` : `<span class="gift-illustration">${giftEmoji(move.gift.title)}</span>`}</span></div><div class="transfer-person transfer-recipient"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.toName))}</span><small>To</small><strong>${escape(move.toName)}</strong></div></div></div>`;
+    }).join('');
+    root.innerHTML = `<section class="gift-reveal transfer-reveal" aria-label="Gift transfer"><div class="reveal-card transfer-card"><p class="reveal-eyebrow">A LITTLE FRIENDLY MISCHIEF</p><h2>${event.kind === 'steal' ? 'Stolen!' : event.finalSwap ? 'The final swap!' : 'A Chaos swap!'}</h2>${rows}<div class="transfer-next" role="status" aria-live="polite" aria-atomic="true"><strong>Changing hands…</strong></div></div></section>`;
+    timers.push(setTimeout(() => {
+      const next = root.querySelector('.transfer-next');
+      if (!next) return;
+      const heading = event.finished ? 'That’s a wrap.' : `${event.nextIsYou ? 'You’re' : `${event.nextPlayerName}, you’re`} up${event.kind === 'steal' ? ' again' : ' next'}.`;
+      const hint = event.finished ? 'Everyone’s final gift is ready in the results.' : event.kind === 'steal'
+        ? 'Open a mystery or steal a different unlocked gift.' : 'Choose another unlocked gift to swap with.';
+      next.innerHTML = `<strong>${escape(heading)}</strong><p>${escape(hint)}</p>`;
+      next.classList.add('is-ready');
+    }, 1100));
+    timers.push(setTimeout(() => root.querySelector('.gift-reveal')?.classList.add('is-leaving'), 2950));
+    timers.push(setTimeout(finish, 3200));
+  }
+
   function update(previous, next) {
     if (!previous || previous.id !== next.id || document.hidden) { clear(); return; }
-    // An undo can put a gift back in the pile while a spectator is celebrating it.
-    const stillOpen = gift => next.gifts.some(g => g.id === gift.id && g.opened);
-    if (current && !stillOpen(current)) clear();
-    queue = queue.filter(stillOpen);
-    const before = new Map(previous.gifts.map(g => [g.id, g]));
-    // Use the same gift index, markup and pattern rules as the selection card.
-    // Capture it now so queued spectator reveals keep their own wrapping.
-    const opened = next.gifts.flatMap((g, index) => g.opened && before.get(g.id)?.opened === false
-      ? [{ ...g, pattern: index % 6, number: index + 1 }] : []);
+    // Cancel an undone move or a handoff whose turn has already passed.
+    if (current && !transitionStillApplies(current, next)) clear();
+    queue = queue.filter(event => transitionStillApplies(event, next));
     // Catch up gently after missed polls; never build a long animation backlog.
-    queue.push(...opened);
+    queue.push(...getGiftTransitions(previous, next));
     queue = queue.slice(-3);
     playNext();
   }
 
   motion.addEventListener('change', () => {
     if (motion.matches && current) {
-      const title = current.title;
+      const message = current.kind === 'open' ? `Unwrapped! ${current.gift.title}` : transferAnnouncement(current);
       clear();
-      announce(`Unwrapped! ${title}`);
+      announce(message);
       onComplete();
     }
   });
