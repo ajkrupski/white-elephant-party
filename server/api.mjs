@@ -120,7 +120,7 @@ async function authenticate(request, room, store, ip, now) {
     if (playerId) return { playerId, token: match[1] };
   }
   await limit(store, `auth:${ip}`, 60_000, 60, now);
-  throw new ApiError('unauthorized', 'Your player session is missing or expired. Ask the host for a recovery link.', 401);
+  throw new ApiError('unauthorized', 'Your session is missing or expired. Recover host access, or ask your host for a guest recovery key.', 401);
 }
 
 function csvCell(value) {
@@ -167,9 +167,56 @@ async function route(request, { store, env, now, engineContext }) {
     return json({ roomId: id, token, playerId, state: publicState(room, playerId) }, 201);
   }
 
-  const match = /^\/api\/rooms\/([a-f0-9]{24})(?:\/(join|actions|export))?$/.exec(pathname);
+  const match = /^\/api\/rooms\/([a-f0-9]{24})(?:\/(join|actions|export|recover-host))?$/.exec(pathname);
   if (!match) throw new ApiError('not_found', 'This endpoint does not exist.', 404);
   const [, roomId, resource] = match;
+
+  if (resource === 'recover-host' && request.method === 'POST') {
+    // This route deliberately needs no existing browser session. Both organizer
+    // credentials are required; the shared guest codeword alone grants no power.
+    await limit(store, `host-recovery:${ip}`, 600_000, 20, now);
+    if (!env.HOST_KEY) throw new ApiError('hosting_not_configured', 'The host access key has not been configured.', 503);
+    const body = await readJson(request);
+    if (typeof body.hostKey !== 'string' || !equalHash(await digest(body.hostKey), await digest(env.HOST_KEY))) {
+      throw new ApiError('invalid_host_credentials', 'The host access key or party codeword is incorrect.', 403);
+    }
+    const passphrase = textField(body.passphrase, 'Party codeword', 8, 128, false);
+    if (typeof body.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,96}$/.test(body.requestId)) {
+      throw new ApiError('invalid_request_id', 'A unique request ID is required.');
+    }
+    let room = await store.getRoom(roomId);
+    if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
+    const saved = room.auth.passphrase;
+    if (!equalHash(await passwordHash(passphrase, saved.salt, saved.iterations), saved.hash)) {
+      throw new ApiError('invalid_host_credentials', 'The host access key or party codeword is incorrect.', 403);
+    }
+    const playerId = room.game.hostId;
+    // Domain separation keeps these tokens distinct from guest recovery tokens.
+    // A lost response can be retried without persisting raw tokens or secrets.
+    const token = await recoveryToken(env.HOST_KEY, roomId, playerId, `host:${body.requestId}`);
+    const tokenHash = await digest(token);
+    const fingerprint = await digest(JSON.stringify({ type: 'recover-host' }));
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
+      const prior = room.requests.find(entry => entry.id === body.requestId && entry.actorId === playerId);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) throw new ApiError('request_conflict', 'This request ID was already used for another action.', 409);
+        if (!equalHash(tokenHash, room.auth.players[playerId])) {
+          throw new ApiError('recovery_superseded', 'Host access was recovered more recently. Start a new recovery to use this browser.', 409);
+        }
+        return json({ roomId, token, playerId, state: publicState(room, playerId) });
+      }
+      const updated = structuredClone(room);
+      updated.auth.players[playerId] = tokenHash;
+      updated.version++;
+      updated.requests = [...room.requests, { id: body.requestId, actorId: playerId, fingerprint, type: 'recover-host' }].slice(-512);
+      // Only the host credential changes. Preserve all gameplay and guest sessions,
+      // retrying against the latest room if a guest acts during recovery.
+      if (await store.saveRoom(updated, room.version)) return json({ roomId, token, playerId, state: publicState(updated, playerId) });
+      room = await store.getRoom(roomId);
+    }
+    throw new ApiError('version_conflict', 'The party is busy. Please try recovering host access again.', 409);
+  }
 
   if (resource === 'join' && request.method === 'POST') {
     await limit(store, `join:${ip}`, 60_000, 60, now);

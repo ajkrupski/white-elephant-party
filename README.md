@@ -17,7 +17,7 @@ Each participant submits a gift title and can add a description, shopping link, 
 ## Included
 
 - 2–50 participants per room; browser session remembered across refreshes.
-- Server-checked room passphrases, separate host credentials and guest recovery.
+- Server-checked room passphrases, separate host credentials, and host/guest recovery.
 - Concealed gifts: other gifts' details are withheld by the API until revealed.
 - Random turn order, 1–5 steals per gift, no immediate steal-back, optional final swap.
 - Automatic board updates, pause/resume, host play on behalf of an absent player, undo, and early finish.
@@ -81,7 +81,11 @@ To deploy independently to your own Cloudflare account:
 
 Rooms and sessions expire after 90 days by default. Expired rooms become inaccessible immediately and old records are purged opportunistically when a new room is created. Download the results after the party if you want a longer-lived record.
 
-A participant's browser holds their room token. Clearing browser data or changing devices requires a new recovery token from the host. The host should preserve their browser session; the first release does not recover a lost host session using the room passphrase. Guest recovery invalidates the previous guest token.
+A participant's browser holds their room token. Refreshing or briefly losing internet reconnects automatically when that token is still available. Guests who clear browser data or change devices need a new recovery key from the host. Guest recovery invalidates the previous guest token.
+
+If the host loses their browser session or switches devices, choose **Recover host access** on the home screen. Enter the existing party code/invitation link, the private host access key used to organize parties, and that party's codeword. This restores the original host seat and controls in any game phase, including paused or finished games, and works with parties created before this feature. The previous host login stops working; guest logins, turn order, gifts, steal chains, and undo history remain unchanged. Keep the party invitation and organizer key somewhere you can reach from another device. Anyone with both the organizer key and a party's codeword can reclaim that party's host seat, so keep the organizer key private.
+
+The host's browser is not the game server. Closing it or losing internet never ends the room or disconnects guests. Guests can continue their own turns; a turn assigned to the absent host waits until they reconnect. Recovery does not unpause a deliberately paused game or extend the room's expiration. Repeated recovery attempts are rate limited, and network retries of the same recovery request return the same login while it remains current.
 
 The app stores display names, gift details and gameplay records. It does not collect shipping addresses or payment information. A party passphrase controls who can join; it does not verify employer identity. External gift images load from the URLs participants provide.
 

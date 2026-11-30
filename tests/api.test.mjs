@@ -38,6 +38,12 @@ async function guest(h, host, name = 'Sam') {
   return result.data;
 }
 
+async function recoverHost(h, host, overrides = {}) {
+  return h.request('POST', `/api/rooms/${host.roomId}/recover-host`, {
+    hostKey: HOST_KEY, passphrase: PHRASE, requestId: randomUUID(), ...overrides,
+  });
+}
+
 async function state(h, session) {
   const result = await h.request('GET', `/api/rooms/${session.roomId}`, undefined, session.token);
   assert.equal(result.status, 200, JSON.stringify(result.data));
@@ -177,7 +183,7 @@ test('concurrent joins preserve both participants', async () => {
   assert.equal((await state(h, host)).players.length, 3);
 });
 
-test('host recovery rotates a guest session and safely retries without storing raw tokens', async () => {
+test('guest recovery rotates a guest session and safely retries without storing raw tokens', async () => {
   const h = harness();
   const host = await create(h);
   const player = await guest(h, host);
@@ -192,6 +198,138 @@ test('host recovery rotates a guest session and safely retries without storing r
   assert.equal(replay.data.recoveryToken, result.data.recoveryToken);
   assert.ok(!JSON.stringify(await h.store.getRoom(host.roomId)).includes(result.data.recoveryToken));
   assert.equal((await act(h, host, { type: 'recover', playerId: host.playerId })).status, 400);
+});
+
+test('host recovery requires both credentials, not a guest session or the party codeword alone', async () => {
+  const h = harness();
+  const { host, player } = await ready(h);
+  const before = await h.store.getRoom(host.roomId);
+  for (const overrides of [{ hostKey: '' }, { hostKey: 'wrong' }, { passphrase: 'wrong party codeword' }]) {
+    const denied = await recoverHost(h, host, overrides);
+    assert.equal(denied.status, 403);
+    assert.equal(denied.data.error.code, 'invalid_host_credentials');
+    assert.equal(denied.data.token, undefined);
+  }
+  const guestAttempt = await h.request('POST', `/api/rooms/${host.roomId}/recover-host`, { passphrase: PHRASE, requestId: randomUUID() }, player.token);
+  assert.equal(guestAttempt.status, 403);
+  assert.equal((await recoverHost(h, host, { requestId: 'short' })).status, 400);
+  assert.deepEqual(await h.store.getRoom(host.roomId), before);
+  assert.equal((await state(h, host)).isHost, true);
+  assert.equal((await state(h, player)).isHost, false);
+  assert.equal((await recoverHost(harness({ env: { HOST_KEY: '' } }), host)).status, 503);
+});
+
+test('host recovery preserves every game phase, guest sessions, gifts, undo history, and expiry', async () => {
+  for (const phase of ['lobby', 'playing', 'paused', 'final', 'finished']) {
+    const h = harness();
+    const { host, player } = await ready(h);
+    if (phase !== 'lobby') await act(h, host, { type: 'start' });
+    if (phase === 'paused') await act(h, host, { type: 'pause' });
+    if (['final', 'finished'].includes(phase)) {
+      let board = await state(h, host);
+      await act(h, host, { type: 'open', giftId: board.gifts[0].id });
+      board = await state(h, player);
+      await act(h, player, { type: 'open', giftId: board.gifts.find(gift => !gift.opened).id });
+      if (phase === 'finished') await act(h, host, { type: 'pass' });
+    }
+    const before = await h.store.getRoom(host.roomId);
+    const result = await recoverHost(h, host);
+    assert.equal(result.status, 200, phase);
+    const restored = result.data;
+    const after = await h.store.getRoom(host.roomId);
+    assert.equal(restored.playerId, host.playerId);
+    assert.equal(restored.state.isHost, true);
+    assert.equal(restored.state.version, before.version + 1);
+    assert.deepEqual(after.game, before.game, `${phase}: gameplay must not change`);
+    assert.equal(after.expiresAt, before.expiresAt);
+    assert.equal(after.auth.players[player.playerId], before.auth.players[player.playerId]);
+    assert.equal((await state(h, player)).myId, player.playerId);
+    assert.equal((await state(h, restored)).myId, host.playerId);
+    assert.equal((await h.request('GET', `/api/rooms/${host.roomId}`, undefined, host.token)).status, 401);
+    assert.ok(!JSON.stringify(after).includes(restored.token));
+    assert.ok(!JSON.stringify(after).includes(HOST_KEY));
+    assert.ok(!JSON.stringify(after).includes(PHRASE));
+  }
+});
+
+test('guests keep playing while host is absent and host returns to a displaced turn', async () => {
+  const h = harness();
+  const { host, player } = await ready(h);
+  await act(h, host, { type: 'start' });
+  let board = await state(h, host);
+  const giftId = board.gifts[0].id;
+  await act(h, host, { type: 'open', giftId });
+  // No host request is needed for the guest to take their turn.
+  assert.equal((await act(h, player, { type: 'steal', giftId })).status, 200);
+  const { data: restored, status } = await recoverHost(h, host);
+  assert.equal(status, 200);
+  assert.equal(restored.state.activePlayerId, host.playerId);
+  assert.equal(restored.state.blockedGiftId, giftId);
+  assert.equal((await act(h, restored, { type: 'steal', giftId })).status, 409);
+  board = await state(h, restored);
+  assert.equal((await act(h, restored, { type: 'open', giftId: board.gifts.find(gift => !gift.opened).id })).status, 200);
+  assert.equal((await state(h, player)).players.length, 2);
+  assert.equal((await act(h, restored, { type: 'pause' })).status, 200);
+  assert.equal((await act(h, restored, { type: 'resume' })).status, 200);
+});
+
+test('host recovery retries are idempotent and old recovery requests cannot supersede newer access', async () => {
+  const h = harness();
+  const host = await create(h);
+  const requestId = randomUUID();
+  const concurrent = await Promise.all([recoverHost(h, host, { requestId }), recoverHost(h, host, { requestId })]);
+  assert.deepEqual(concurrent.map(result => result.status), [200, 200]);
+  assert.equal(concurrent[0].data.token, concurrent[1].data.token);
+  assert.equal((await h.store.getRoom(host.roomId)).version, 1);
+  const replay = await recoverHost(h, host, { requestId });
+  assert.equal(replay.data.token, concurrent[0].data.token);
+  assert.equal(replay.data.state.version, 1);
+  const newer = await recoverHost(h, host);
+  assert.equal(newer.status, 200);
+  const superseded = await recoverHost(h, host, { requestId });
+  assert.equal(superseded.status, 409);
+  assert.equal(superseded.data.error.code, 'recovery_superseded');
+  assert.equal(superseded.data.token, undefined);
+  assert.equal((await state(h, newer.data)).version, 2);
+  const usedId = randomUUID();
+  await act(h, newer.data, { type: 'gift', title: 'Gift with a request ID' }, { requestId: usedId });
+  assert.equal((await recoverHost(h, host, { requestId: usedId })).data.error.code, 'request_conflict');
+});
+
+test('host recovery merges with a guest move committed during credential rotation', async () => {
+  const h = harness();
+  const { host, player } = await ready(h);
+  await act(h, host, { type: 'start' });
+  let board = await state(h, host);
+  await act(h, host, { type: 'open', giftId: board.gifts[0].id });
+  board = await state(h, player);
+  const save = h.store.saveRoom.bind(h.store);
+  let guestGame;
+  h.store.saveRoom = async (updated, expectedVersion) => {
+    if (!guestGame && updated.requests.at(-1)?.type === 'recover-host') {
+      assert.equal((await act(h, player, { type: 'open', giftId: board.gifts.find(gift => !gift.opened).id })).status, 200);
+      guestGame = (await h.store.getRoom(host.roomId)).game;
+    }
+    return save(updated, expectedVersion);
+  };
+  const restored = await recoverHost(h, host);
+  assert.equal(restored.status, 200);
+  assert.deepEqual((await h.store.getRoom(host.roomId)).game, guestGame);
+  assert.equal(restored.data.state.phase, 'final');
+  assert.equal((await state(h, player)).phase, 'final');
+});
+
+test('host recovery is rate limited without locking out guests, and cannot revive expired rooms', async () => {
+  let clock = Date.now();
+  const h = harness({ now: () => clock });
+  const { host, player } = await ready(h);
+  for (let i = 0; i < 20; i++) assert.equal((await recoverHost(h, host, { hostKey: 'wrong' })).status, 403);
+  const blocked = await recoverHost(h, host);
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+  assert.equal((await act(h, player, { type: 'gift', title: 'Guest still connected' })).status, 200);
+  clock += 91 * 86_400_000;
+  assert.equal((await recoverHost(h, host)).status, 404);
 });
 
 test('a concurrent recovery retry rejects a token superseded by a newer recovery', async () => {
@@ -320,9 +458,16 @@ test('local file storage survives a server restart with sessions and revision in
     const second = harness({ store: await FileStore.open(path) });
     assert.deepEqual(await state(second, host), previous);
     assert.equal((await state(second, player)).players.length, 2);
+    const restored = await recoverHost(second, host);
+    assert.equal(restored.status, 200);
+    const third = harness({ store: await FileStore.open(path) });
+    assert.equal((await state(third, restored.data)).isHost, true);
+    assert.equal((await state(third, player)).players.length, 2);
+    assert.equal((await third.request('GET', `/api/rooms/${host.roomId}`, undefined, host.token)).status, 401);
     const disk = await readFile(path, 'utf8');
     assert.ok(!disk.includes(host.token));
     assert.ok(!disk.includes(PHRASE));
+    assert.ok(!disk.includes(restored.data.token));
   } finally {
     const safeTarget = resolve(directory);
     assert.ok(safeTarget.startsWith(resolve(tmpdir()) + sep));

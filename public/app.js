@@ -22,7 +22,8 @@ let toastTimer;
 let modalLastFocus;
 let modalCallback;
 let recoverValue = '';
-let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', finalSwap: true }, gift: {} };
+let hostRecoveryRequestId = null;
+let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', finalSwap: true }, hostRecovery: {}, gift: {} };
 let giftDraftRoom = null;
 
 const paths = {
@@ -70,7 +71,10 @@ function inviteUrl(id = roomId) { return `${location.origin}${location.pathname}
 
 function readStored(key) { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } }
 function writeStored(key, item) { try { localStorage.setItem(key, JSON.stringify(item)); } catch { toast('Browser storage is unavailable. Keep this tab open to stay signed in.'); } }
-function saveSession(id, data) { writeStored(SESSION_PREFIX + id, { token: data.token, playerId: data.playerId }); }
+function saveSession(id, data) {
+  const isHost = data.state?.isHost ?? data.isHost ?? false;
+  writeStored(SESSION_PREFIX + id, { token: data.token, playerId: data.playerId || data.state?.myId, isHost });
+}
 
 function header() {
   return `<header class="site-header"><a class="brand" href="#" aria-label="White Elephant home">${elephant()}<span>white elephant<small>A GIFT EXCHANGE, TOGETHER.</small></span></a><div class="header-right">${state ? `<span class="connection ${connection === 'offline' ? 'offline' : ''}" role="status">${practice ? 'Practice mode' : connection === 'offline' ? 'Reconnecting…' : connection === 'checking' ? 'Connecting…' : 'Live · saved'}</span><button class="btn btn-ghost btn-small" data-action="rules" aria-label="Party rules">${icon('info')}<span>Rules</span></button>` : '<span class="header-note">GOOD GIFTS. GREAT STEALS.</span><button class="btn btn-ghost btn-small" data-action="rules">How to play</button>'}</div></header>`;
@@ -81,10 +85,17 @@ function errorBanner() { return error ? `<div class="error-banner" role="alert">
 function entryForm() {
   const isCreate = entryMode === 'create';
   const isRecovery = entryMode === 'recover';
-  return `<div class="entry-card"><div class="entry-tabs" role="tablist" aria-label="Join or host"><button class="entry-tab ${!isCreate ? 'active' : ''}" role="tab" aria-selected="${!isCreate}" data-action="entry-join">Join a party</button><button class="entry-tab ${isCreate ? 'active' : ''}" role="tab" aria-selected="${isCreate}" data-action="entry-create">Host a party</button></div>${errorBanner()}
-  <h2>${isCreate ? 'Make room for a little fun.' : isRecovery ? 'Welcome back.' : 'Your people. Your party.'}</h2><p class="form-intro">${isCreate ? 'Set the scene. We’ll take care of the turns.' : isRecovery ? 'Use the recovery key your host shared with you.' : 'Have an invite? Pull up a chair.'}</p>
-  ${isCreate ? `<form id="create-form" data-form="create"><label class="field"><span>Party name</span><input name="title" required maxlength="80" autocomplete="off" value="${value('create','title')}" placeholder="The team gift swap"></label><label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('create','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" value="${value('create','passphrase')}"><small>Share this privately with your guests.</small></label><div class="field-row"><label class="field"><span>Steals before a gift locks</span><select name="maxSteals">${[1,2,3,4,5].map(n=>`<option value="${n}" ${String(drafts.create.maxSteals) === String(n) ? 'selected' : ''}>${n} ${n === 1 ? 'steal' : 'steals'}</option>`).join('')}</select></label><label class="field"><span>Host access key</span><input type="password" name="hostKey" autocomplete="off" placeholder="Your organizer key" value="${value('create','hostKey')}"></label></div><label class="checkbox-row"><input type="checkbox" name="finalSwap" ${drafts.create.finalSwap !== false ? 'checked' : ''}> Give the first player a final swap</label><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Getting things ready…' : 'Create your party'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} Guests won’t need the host access key.</p></form>` :
-  `<form id="join-form" data-form="join"><label class="field"><span>Party code or invitation link</span><input name="room" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${value('join','room',roomId || '')}" placeholder="Paste the code or link"></label>${isRecovery ? `<label class="field"><span>Recovery key</span><input name="recovery" type="password" required autocomplete="off" value="${value('join','recovery')}" placeholder="Paste your private recovery key"></label>` : `<label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('join','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required maxlength="128" autocomplete="off" value="${value('join','passphrase')}" placeholder="The secret your host shared"></label>`}<button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Finding your seat…' : isRecovery ? 'Rejoin your party' : 'Let me in'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} A private party. No guest accounts needed.</p></form><button class="text-button recovery-toggle" data-action="${isRecovery ? 'entry-join' : 'entry-recover'}">${isRecovery ? 'Joining for the first time?' : 'Already joined? Use a recovery key'}</button>`}</div>`;
+  const isHostRecovery = entryMode === 'host-recover';
+  const hostTab = isCreate || isHostRecovery;
+  let form;
+  if (isHostRecovery) {
+    form = `<form id="host-recovery-form" data-form="hostRecovery"><label class="field"><span>Party code or invitation link</span><input name="room" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${value('hostRecovery','room',roomId || drafts.join.room || '')}" placeholder="Paste the code or link"></label><label class="field"><span>Host access key</span><input name="hostKey" type="password" required autocomplete="off" placeholder="Your private organizer key" value="${value('hostRecovery','hostKey')}"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required maxlength="128" autocomplete="off" placeholder="The codeword for this party" value="${value('hostRecovery','passphrase')}"></label><p class="form-intro">Your game, gifts and guests stay as they are. Your previous host browser will be signed out.</p><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Restoring your seat…' : 'Restore host access'}${icon('key')}</button><p class="entry-footer">${icon('lock')} Keep your host access key private.</p></form><button class="text-button recovery-toggle" data-action="entry-create">Hosting a new party instead?</button>`;
+  } else if (isCreate) {
+    form = `<form id="create-form" data-form="create"><label class="field"><span>Party name</span><input name="title" required maxlength="80" autocomplete="off" value="${value('create','title')}" placeholder="The team gift swap"></label><label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('create','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" value="${value('create','passphrase')}"><small>Share this privately with your guests.</small></label><div class="field-row"><label class="field"><span>Steals before a gift locks</span><select name="maxSteals">${[1,2,3,4,5].map(n=>`<option value="${n}" ${String(drafts.create.maxSteals) === String(n) ? 'selected' : ''}>${n} ${n === 1 ? 'steal' : 'steals'}</option>`).join('')}</select></label><label class="field"><span>Host access key</span><input type="password" name="hostKey" autocomplete="off" placeholder="Your organizer key" value="${value('create','hostKey')}"></label></div><label class="checkbox-row"><input type="checkbox" name="finalSwap" ${drafts.create.finalSwap !== false ? 'checked' : ''}> Give the first player a final swap</label><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Getting things ready…' : 'Create your party'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} Guests won’t need the host access key.</p></form>`;
+  } else {
+    form = `<form id="join-form" data-form="join"><label class="field"><span>Party code or invitation link</span><input name="room" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${value('join','room',roomId || '')}" placeholder="Paste the code or link"></label>${isRecovery ? `<label class="field"><span>Recovery key</span><input name="recovery" type="password" required autocomplete="off" value="${value('join','recovery')}" placeholder="Paste your private recovery key"></label>` : `<label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('join','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required maxlength="128" autocomplete="off" value="${value('join','passphrase')}" placeholder="The secret your host shared"></label>`}<button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Finding your seat…' : isRecovery ? 'Rejoin your party' : 'Let me in'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} A private party. No guest accounts needed.</p></form><button class="text-button recovery-toggle" data-action="${isRecovery ? 'entry-join' : 'entry-recover'}">${isRecovery ? 'Joining for the first time?' : 'Already joined? Use a recovery key'}</button>`;
+  }
+  return `<div class="entry-card"><div class="entry-tabs" role="tablist" aria-label="Join or host"><button class="entry-tab ${!hostTab ? 'active' : ''}" role="tab" aria-selected="${!hostTab}" data-action="entry-join">Join a party</button><button class="entry-tab ${hostTab ? 'active' : ''}" role="tab" aria-selected="${hostTab}" data-action="entry-create">Host a party</button></div>${errorBanner()}<h2>${isHostRecovery ? 'Your party is right here.' : isCreate ? 'Make room for a little fun.' : isRecovery ? 'Welcome back.' : 'Your people. Your party.'}</h2><p class="form-intro">${isHostRecovery ? 'Restore your host seat with your host access key and party codeword.' : isCreate ? 'Set the scene. We’ll take care of the turns.' : isRecovery ? 'Use the recovery key your host shared with you.' : 'Have an invite? Pull up a chair.'}</p>${form}${!isHostRecovery ? '<button class="text-button recovery-toggle" data-action="entry-host-recover">Recover host access</button>' : ''}</div>`;
 }
 
 function renderWelcome() {
@@ -108,7 +119,7 @@ function activityPanel() {
 
 function hostPanel() {
   if (!state.isHost || state.phase === 'lobby') return '';
-  return `<details class="panel host-panel" ${hostActing ? 'open' : ''}><summary>${icon('crown')} Host controls ${icon('down')}</summary><div class="host-controls">${isGame() ? `<button class="btn btn-secondary" data-action="${state.paused ? 'resume' : 'pause'}"${disabled(busy)}>${icon(state.paused ? 'play' : 'pause')}${state.paused ? 'Resume the party' : 'Pause the party'}</button>` : ''}<button class="btn btn-secondary" data-action="undo"${disabled(busy || !state.canUndo)}>${icon('undo')} Undo last move</button>${isGame() && !practice ? `<label class="checkbox-row"><input type="checkbox" data-control="hostActing" ${hostActing ? 'checked' : ''}> Make moves for the current player</label>` : ''}${isGame() ? `<button class="btn btn-danger" data-action="end"${disabled(busy)}>${icon('close')} End party early</button>` : ''}</div><p class="host-hint">${practice ? 'In practice, you control everyone’s turns.' : 'Use the key beside a guest’s name to help them reconnect.'}</p></details>`;
+  return `<details class="panel host-panel" ${hostActing ? 'open' : ''}><summary>${icon('crown')} Host controls ${icon('down')}</summary><div class="host-controls">${isGame() ? `<button class="btn btn-secondary" data-action="${state.paused ? 'resume' : 'pause'}"${disabled(busy)}>${icon(state.paused ? 'play' : 'pause')}${state.paused ? 'Resume the party' : 'Pause the party'}</button>` : ''}<button class="btn btn-secondary" data-action="undo"${disabled(busy || !state.canUndo)}>${icon('undo')} Undo last move</button>${isGame() && !practice ? `<label class="checkbox-row"><input type="checkbox" data-control="hostActing" ${hostActing ? 'checked' : ''}> Make moves for the current player</label>` : ''}${isGame() ? `<button class="btn btn-danger" data-action="end"${disabled(busy)}>${icon('close')} End party early</button>` : ''}</div><p class="host-hint">${practice ? 'In practice, you control everyone’s turns.' : 'Use the key beside a guest’s name to help them reconnect.'}</p>${!practice ? '<button class="text-button recovery-toggle" data-action="host-recovery-help">Hosting from another browser?</button>' : ''}</details>`;
 }
 
 function giftFormPanel() {
@@ -201,6 +212,11 @@ function acceptState(next) {
     drafts.gift = { title: next.myGift?.title || '', description: next.myGift?.description || '', url: next.myGift?.url || '', imageUrl: next.myGift?.imageUrl || '' };
   }
   state = next;
+  // Upgrade older saved sessions with role metadata, without storing host secrets.
+  if (!practice && session?.token && next.id === roomId && session.isHost !== next.isHost) {
+    session = {...session, playerId:next.myId, isHost:next.isHost};
+    saveSession(next.id,session);
+  }
   return true;
 }
 
@@ -232,10 +248,12 @@ async function loadState({quiet = false} = {}) {
   } catch(e) {
     if (generation !== routeGeneration || busy) return;
     if ([401,403,404].includes(e.status)) {
+      const wasHost = !!(state?.isHost || session?.isHost);
       state = null; session = null; connection = 'connected';
-      error = e.status === 404 ? 'We couldn’t find that party. Check the invitation with your host.' : 'This seat needs a new key. Ask your host for a recovery key to rejoin.';
+      error = e.status === 404 ? 'We couldn’t find that party. Check the invitation with your host.' : wasHost ? 'Your host session is no longer active. Restore your host access below; the party and guests are safe.' : 'This seat needs a new key. Ask your host for a recovery key to rejoin.';
       drafts.join.room = roomId;
-      entryMode = e.status === 404 ? 'join' : 'recover';
+      drafts.hostRecovery.room = roomId;
+      entryMode = e.status === 404 ? 'join' : wasHost ? 'host-recover' : 'recover';
       render();
     } else {
       if (connection !== 'offline') { connection = 'offline'; if (!quiet) error = e.message; render(); }
@@ -272,6 +290,9 @@ async function route() {
   const generation = ++routeGeneration;
   clearTimeout(pollTimer);
   closeModal();
+  hostRecoveryRequestId = null;
+  drafts.hostRecovery.hostKey = '';
+  drafts.hostRecovery.passphrase = '';
   state = null; session = null; roomId = null; practice = false; error = ''; busy = false; hostActing = false; connection = 'connected'; giftDraftRoom = null;
   if (location.hash === '#practice') {
     practice = true; roomId = 'practice';
@@ -293,7 +314,7 @@ async function route() {
       app.innerHTML = `${header()}<main id="main" class="initial-load"><span class="loading-dot"></span> Finding your seat…</main>`;
       await loadState();
       if (generation !== routeGeneration) return;
-      if (state && recovery) saveSession(roomId,{token:recovery,playerId:state.myId});
+      if (state && recovery) saveSession(roomId,{token:recovery,playerId:state.myId,isHost:state.isHost});
       if (!state) render();
       schedulePoll(); return;
     }
@@ -354,10 +375,21 @@ async function submitEntry(form) {
   const formType = form.dataset.form;
   const submittedMode = entryMode;
   const data = new FormData(form);
+  let submittedRecoveryRequestId = null;
   error = ''; busy = true; render();
   try {
     let result;
-    if (formType === 'create') {
+    if (formType === 'hostRecovery') {
+      const id = parseRoom(data.get('room'));
+      if (!id || id.length > 128) throw new Error('Enter a valid party code or invitation link.');
+      hostRecoveryRequestId ||= crypto.randomUUID();
+      submittedRecoveryRequestId = hostRecoveryRequestId;
+      result = await request(`/api/rooms/${encodeURIComponent(id)}/recover-host`,{method:'POST',body:{hostKey:data.get('hostKey'),passphrase:data.get('passphrase'),requestId:submittedRecoveryRequestId}});
+      saveSession(result.roomId || result.state.id,result);
+      if (generation !== routeGeneration) return;
+      if (hostRecoveryRequestId === submittedRecoveryRequestId) hostRecoveryRequestId = null;
+      drafts.hostRecovery.hostKey = ''; drafts.hostRecovery.passphrase = '';
+    } else if (formType === 'create') {
       result = await request('/api/rooms',{method:'POST',body:{hostKey:data.get('hostKey'),title:data.get('title'),name:data.get('name'),passphrase:data.get('passphrase'),rules:{maxSteals:Number(data.get('maxSteals')),finalSwap:data.has('finalSwap')}}});
       saveSession(result.roomId || result.state.id,result);
       if (generation !== routeGeneration) return;
@@ -378,8 +410,15 @@ async function submitEntry(form) {
     saveSession(id,result);
     const hash = `#room=${encodeURIComponent(id)}`;
     if (location.hash === hash) await route(); else location.hash = hash;
-    toast(formType === 'create' ? 'Your party is ready for its people.' : 'You’re in. Make yourself at home.');
-  } catch(e) { if (generation === routeGeneration) { error = e.message; busy = false; render(); } }
+    toast(formType === 'hostRecovery' ? 'Your host seat is restored. The party is right where you left it.' : formType === 'create' ? 'Your party is ready for its people.' : 'You’re in. Make yourself at home.');
+  } catch(e) {
+    if (generation === routeGeneration) {
+      // Keep one ID for a network retry: the first request may already have rotated the token.
+      if (formType === 'hostRecovery' && !e.network && hostRecoveryRequestId === submittedRecoveryRequestId) hostRecoveryRequestId = null;
+      error = formType === 'hostRecovery' && e.network ? 'We couldn’t confirm host recovery. Your game is safe. Try again here with the same details.' : e.message;
+      busy = false; render();
+    }
+  }
   finally { if (generation === routeGeneration) busy = false; }
 }
 
@@ -431,10 +470,12 @@ async function exportResults() {
 document.addEventListener('input',event=>{
   const field=event.target; const form=field.form?.dataset.form;
   if(form && field.name) { drafts[form] ||= {};drafts[form][field.name]=field.type==='checkbox'?field.checked:field.value; }
+  if(form==='hostRecovery') hostRecoveryRequestId=null;
 });
 document.addEventListener('change',event=>{
   const field=event.target;const form=field.form?.dataset.form;
   if(form && field.name) { drafts[form] ||= {};drafts[form][field.name]=field.type==='checkbox'?field.checked:field.value; }
+  if(form==='hostRecovery') hostRecoveryRequestId=null;
   if(field.dataset.control==='hostActing'){hostActing=field.checked;render();}
 });
 document.addEventListener('submit',async event=>{
@@ -454,9 +495,17 @@ document.addEventListener('click',async event=>{
   }
   const button=event.target.closest('[data-action]');if(!button || button.disabled)return;
   const action=button.dataset.action;const id=button.dataset.id;
-  if(action==='entry-join'||action==='entry-create'||action==='entry-recover'){entryMode=action.slice(6);error='';render();return;}
+  if(['entry-join','entry-create','entry-recover','entry-host-recover'].includes(action)){
+    if(entryMode==='host-recover' && action!=='entry-host-recover') {drafts.hostRecovery.hostKey='';drafts.hostRecovery.passphrase='';hostRecoveryRequestId=null;}
+    if(action==='entry-host-recover') drafts.hostRecovery.room=drafts.join.room || roomId || drafts.hostRecovery.room || '';
+    entryMode=action.slice(6);error='';render();return;
+  }
   if(action==='dismiss-error'){error='';render();return;}
   if(action==='rules'){rulesModal();return;}
+  if(action==='host-recovery-help'){
+    showModal('Your host seat can move with you.',`<p>On another browser, open the home screen and choose <strong>Recover host access</strong>. Enter this party code, your private host access key, and the party codeword.</p><code class="recovery-code">${escape(roomId)}</code><p>Your game and guests stay in place. Recovering signs out your previous host browser, so only recover when you want to move your host seat.</p>`,`<button class="btn btn-primary" data-action="close-modal">Got it</button>`);
+    return;
+  }
   if(action==='practice'){location.hash='practice';return;}
   if(action==='reset-practice'){confirmAction('Another round?','Start a fresh practice party with five wrapped gifts.',()=>{practiceGame=makePractice();savePractice();showPracticeState();error='';render();},'Start fresh');return;}
   if(action==='invite'){await copy(inviteUrl(),'Invitation copied. Send the codeword separately.');return;}
