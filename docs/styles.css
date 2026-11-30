@@ -43,8 +43,9 @@
 .synchronized.is-unwrapped .reveal-stage .reveal-package{animation-delay:calc(150ms - var(--reveal-age))}
 .synchronized.is-unwrapped .reveal-gift{animation-delay:calc(120ms - var(--reveal-age))}
 .synchronized.is-unwrapped .reveal-confetti i{animation-delay:calc(var(--delay) - var(--reveal-age))}
-.synchronized .transfer-parcel{animation-delay:calc(150ms - var(--elapsed))}
-.synchronized .transfer-recipient .transfer-avatar{animation-delay:calc(900ms - var(--elapsed))}
+.synchronized .transfer-parcel{animation-delay:calc(var(--transfer-offset,0ms) + 150ms - var(--elapsed))}
+.synchronized .transfer-recipient .transfer-avatar{animation-delay:calc(var(--transfer-offset,0ms) + 900ms - var(--elapsed))}
+.synchronized.is-waiting .transfer-parcel,.synchronized.is-waiting .transfer-recipient .transfer-avatar{animation:none}
 .synchronized .transfer-next.is-ready{animation-delay:calc(0ms - var(--reveal-age))}
 .synchronized.is-leaving{animation-delay:calc(0ms - var(--exit-age))}
 @media(max-height:540px){.reveal-card{padding:16px 20px}.reveal-stage{height:135px;margin:0 0 8px}.reveal-caption{min-height:65px}.reveal-gift{width:110px;height:110px}}
@@ -52,6 +53,9 @@
 .transfer-card{width:min(100%,460px);max-height:calc(100dvh - 32px);overflow:auto;padding:26px 24px}
 .transfer-card>h2{font-size:36px;color:var(--red);margin:10px 0 18px}
 .transfer-row+.transfer-row{border-top:1px solid var(--line);padding-top:13px;margin-top:15px}
+.transfer-step-label{font-size:10px;font-weight:700;letter-spacing:1.2px;color:var(--muted);margin-bottom:5px}
+.sequential-swap .transfer-row{transition:opacity .2s}
+.sequential-swap:not(.is-returning):not(.is-unwrapped) .transfer-step-2,.sequential-swap.is-returning .transfer-step-1{opacity:.45}
 .transfer-row h3{font-size:21px;line-height:1.2;overflow-wrap:anywhere;color:var(--green);margin-bottom:14px}
 .transfer-path{display:grid;grid-template-columns:minmax(0,1fr) minmax(84px,1.4fr) minmax(0,1fr);gap:8px;align-items:start}
 .transfer-person{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}

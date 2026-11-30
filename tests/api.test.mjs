@@ -155,11 +155,26 @@ test('final and Chaos swaps hold both ownership changes and results until the de
     const swapped = (await act(h, host, { type: 'steal', giftId: ids[1] }, { wait: false })).data.state;
     assert.equal(swapped.presentation.event.kind, 'swap');
     assert.equal(swapped.presentation.event.moves.length, 2);
+    const presentation = swapped.presentation;
+    assert.equal(presentation.event.moves[0].toId, host.playerId, 'The chosen gift arrives first.');
+    assert.equal(presentation.event.moves[1].fromId, host.playerId, 'The initiator sends their gift back second.');
+    assert.equal(presentation.secondTransferAt - presentation.startsAt, 1800);
+    assert.equal(presentation.revealsAt - presentation.startsAt, 3200);
+    assert.equal(presentation.endsAt - presentation.startsAt, 5000);
     assert.equal(swapped.presentation.event.finished, true);
     assert.equal(swapped.phase, finishMode === 'classic' ? 'final' : 'chaos');
     assert.deepEqual(swapped.results, []);
     assert.equal(swapped.gifts[0].ownerId, host.playerId);
     assert.equal((await h.request('GET', `/api/rooms/${host.roomId}/export`, undefined, host.token)).status, 409);
+    for (const time of [presentation.secondTransferAt, presentation.revealsAt, presentation.endsAt - 1]) {
+      h.advanceTo(time);
+      const held = await state(h, player);
+      assert.deepEqual(held.results, []);
+      assert.equal(held.gifts[0].ownerId, host.playerId);
+      const denied = await act(h, host, { type: 'steal', giftId: ids[1] }, { wait: false });
+      assert.equal(denied.status, 409);
+      assert.equal(denied.data.error.code, 'presentation_in_progress');
+    }
     h.advanceTo(swapped.presentation.endsAt);
     const ended = await state(h, player);
     assert.equal(ended.phase, 'finished');

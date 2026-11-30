@@ -8,12 +8,16 @@ export function createPresentation(previous, next, now, id) {
   const event = getGiftTransitions(previous, next)[0];
   if (!event) return null;
   delete event.nextIsYou;
+  const swap = event.kind === 'swap';
+  // Show the chosen gift arriving first, then the initiator's gift in return.
+  if (swap) event.moves.sort((a, b) => Number(b.toId === previous.activePlayerId) - Number(a.toId === previous.activePlayerId));
   const startsAt = now + PRESENTATION_LEAD_MS;
   const ids = new Set(event.kind === 'open' ? [event.gift.id] : event.moves.map(move => move.gift.id));
   return {
     id, event, startsAt,
-    revealsAt: startsAt + (event.kind === 'open' ? 950 : 1100),
-    endsAt: startsAt + (event.kind === 'open' ? 3000 : 3200),
+    ...(swap ? { secondTransferAt: startsAt + 1800 } : {}),
+    revealsAt: startsAt + (event.kind === 'open' ? 950 : swap ? 3200 : 1100),
+    endsAt: startsAt + (event.kind === 'open' ? 3000 : swap ? 5000 : 3200),
     // Only public fields needed to hold the board during the presentation.
     // Never persist a viewer's myGift/session in this shared snapshot.
     before: {
@@ -46,6 +50,7 @@ export function presentationStage(presentation, now) {
   if (now >= presentation.endsAt) return 'finished';
   if (now >= presentation.endsAt - 250) return 'leaving';
   if (now >= presentation.revealsAt) return 'revealed';
+  if (now >= presentation.secondTransferAt) return 'returning';
   return now >= presentation.startsAt ? 'playing' : 'waiting';
 }
 

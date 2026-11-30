@@ -28,6 +28,18 @@ function presentationRoot() {
       html = html.replace(/(<div class="reveal-caption"[^>]*>)[\s\S]*?(<\/div><\/div><\/section>)$/, (_, start, end) => start + value + end);
     },
   };
+  const transferCaption = {
+    set innerHTML(value) {
+      html = html.replace(/(<div class="transfer-next[^"]*"[^>]*>)[\s\S]*?(<\/div><\/div><\/section>)$/, (_, start, end) => start + value + end);
+    },
+    classList: { toggle(name, enabled) {
+      html = html.replace(/(<div class=")(transfer-next[^"]*)/, (_, prefix, value) => {
+        const classes = new Set(value.split(/\s+/).filter(Boolean));
+        if (enabled) classes.add(name); else classes.delete(name);
+        return prefix + [...classes].join(' ');
+      });
+    } },
+  };
   return {
     mounts: 0,
     get innerHTML() { return html; },
@@ -47,7 +59,7 @@ function presentationRoot() {
         } },
       };
     },
-    querySelector(selector) { return selector === '.gift-reveal' ? shell : selector === '.reveal-caption' ? caption : null; },
+    querySelector(selector) { return selector === '.gift-reveal' ? shell : selector === '.reveal-caption' ? caption : selector === '.transfer-next' ? transferCaption : null; },
     replaceChildren() { html = ''; shell = null; },
   };
 }
@@ -81,6 +93,71 @@ const pending = () => ({ id: 'room', version: 7, myId: 'sam', presentation: {
   id: 'move-1', startsAt: 3000, revealsAt: 3950, endsAt: 6000,
   event: { kind: 'open', gift: { id: 'gift', title: 'Surprise coffee', number: 2, pattern: 1 } },
 } });
+
+const pendingSwap = () => ({ id: 'room', version: 8, myId: 'sam', presentation: {
+  id: 'move-2', startsAt: 3000, secondTransferAt: 4800, revealsAt: 6200, endsAt: 8000,
+  event: { kind: 'swap', nextPlayerId: 'riley', nextPlayerName: 'Riley', moves: [
+    { gift: { id: 'coffee', title: 'Coffee' }, fromName: 'Riley', toName: 'Sam' },
+    { gift: { id: 'blanket', title: 'Blanket' }, fromName: 'Sam', toName: 'Riley' },
+  ] },
+} });
+
+test('swap transfers run in order without remounting or restarting the first animation', () => {
+  const c = client();
+  const board = pendingSwap();
+  c.reveal.update(null, board);
+  const shell = c.root.querySelector('.gift-reveal');
+  assert.match(c.root.innerHTML, /Both gifts will move, one at a time/);
+  assert.match(c.root.innerHTML, /--transfer-offset:0ms/);
+  assert.match(c.root.innerHTML, /--transfer-offset:1800ms/);
+  c.advance(3000);
+  assert.match(c.root.innerHTML, /<strong>1 of 2 · First gift/);
+  assert.match(c.root.innerHTML, /Riley → Sam · Coffee/);
+  c.advance(4799);
+  assert.doesNotMatch(c.root.innerHTML, /is-returning/);
+  c.advance(4800);
+  assert.match(c.root.innerHTML, /is-returning/);
+  assert.match(c.root.innerHTML, /<strong>2 of 2 · In return/);
+  assert.match(c.root.innerHTML, /Sam → Riley · Blanket/);
+  assert.match(c.root.innerHTML, /--elapsed:0ms/, 'The first animation must not seek or restart at the second step.');
+  c.reveal.update(board, board);
+  c.advance(6200);
+  assert.match(c.root.innerHTML, /Riley, you’re up next/);
+  c.advance(7999);
+  assert.equal(c.reveal.active, true);
+  assert.equal(c.root.mounts, 1);
+  assert.equal(c.root.querySelector('.gift-reveal'), shell);
+  c.advance(8000);
+  assert.equal(c.completed.length, 1);
+  assert.equal(c.reveal.active, false);
+});
+
+test('late viewers join the return transfer and finish with everyone else', () => {
+  const c = client();
+  c.advance(5200);
+  c.reveal.update(null, pendingSwap());
+  assert.match(c.root.innerHTML, /--elapsed:2200ms/);
+  assert.match(c.root.innerHTML, /--transfer-offset:1800ms/);
+  assert.match(c.root.innerHTML, /is-returning/);
+  assert.match(c.root.innerHTML, /<strong>2 of 2 · In return/);
+  c.advance(8000);
+  assert.equal(c.completed.length, 1);
+});
+
+test('reduced motion describes each swap transfer on the shared schedule', () => {
+  const c = client({ reduced: true });
+  c.reveal.update(null, pendingSwap());
+  c.advance(3000);
+  assert.match(c.root.innerHTML, /1 of 2 · First gift/);
+  assert.match(c.root.innerHTML, /Riley → Sam · Coffee/);
+  c.advance(4800);
+  assert.match(c.root.innerHTML, /2 of 2 · In return/);
+  assert.match(c.root.innerHTML, /Sam → Riley · Blanket/);
+  c.advance(7999);
+  assert.equal(c.reveal.active, true);
+  c.advance(8000);
+  assert.equal(c.completed.length, 1);
+});
 
 test('clients receiving a move at different times reveal and finish on the same schedule', () => {
   const first = client(), second = client();

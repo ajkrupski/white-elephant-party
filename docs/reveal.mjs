@@ -49,16 +49,26 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
   }
 
   function transfer(event, stage) {
-    if (stage === 'waiting') return `<div class="reveal-card transfer-card"><p class="reveal-eyebrow">A LITTLE FRIENDLY MISCHIEF</p><h2>Changing hands together…</h2><p>Getting everyone ready for the ${event.kind === 'swap' ? 'swap' : 'steal'}.</p></div>`;
-    const rows = event.moves.map(move => {
+    const rows = event.moves.map((move, index) => {
       const image = safeUrl(move.gift.imageUrl);
-      return `<div class="transfer-row"><h3>${escape(move.gift.title)}</h3><div class="transfer-path"><div class="transfer-person"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.fromName))}</span><small>From</small><strong>${escape(move.fromName)}</strong></div><div class="transfer-lane" aria-hidden="true"><span class="transfer-arrow">→</span><span class="transfer-parcel">${image ? `<img src="${escape(image)}" alt="" referrerpolicy="no-referrer">` : `<span class="gift-illustration">${giftEmoji(move.gift.title)}</span>`}</span></div><div class="transfer-person transfer-recipient"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.toName))}</span><small>To</small><strong>${escape(move.toName)}</strong></div></div></div>`;
+      const offset = index && current.secondTransferAt ? current.secondTransferAt - current.startsAt : 0;
+      return `<div class="transfer-row transfer-step-${index + 1}" style="--transfer-offset:${offset}ms">${event.kind === 'swap' ? `<p class="transfer-step-label">${index + 1} OF 2 · ${index ? 'IN RETURN' : 'FIRST GIFT'}</p>` : ''}<h3>${escape(move.gift.title)}</h3><div class="transfer-path"><div class="transfer-person"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.fromName))}</span><small>From</small><strong>${escape(move.fromName)}</strong></div><div class="transfer-lane" aria-hidden="true"><span class="transfer-arrow">→</span><span class="transfer-parcel">${image ? `<img src="${escape(image)}" alt="" referrerpolicy="no-referrer">` : `<span class="gift-illustration">${giftEmoji(move.gift.title)}</span>`}</span></div><div class="transfer-person transfer-recipient"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.toName))}</span><small>To</small><strong>${escape(move.toName)}</strong></div></div></div>`;
     }).join('');
     const ready = ['revealed', 'leaving'].includes(stage);
+    return `<div class="reveal-card transfer-card"><p class="reveal-eyebrow">A LITTLE FRIENDLY MISCHIEF</p><h2>${event.kind === 'steal' ? 'Stolen!' : event.finalSwap ? 'The final swap!' : 'A Chaos swap!'}</h2>${rows}<div class="transfer-next ${ready ? 'is-ready' : ''}" role="status" aria-live="polite" aria-atomic="true">${transferCaption(event, stage)}</div></div>`;
+  }
+
+  function transferCaption(event, stage) {
+    if (stage === 'waiting') return `<strong>${event.kind === 'swap' ? 'Swapping' : 'Changing hands'} together…</strong><p>${event.kind === 'swap' ? 'Both gifts will move, one at a time.' : 'Getting everyone ready for the steal.'}</p>`;
+    if (!['revealed', 'leaving'].includes(stage)) {
+      const second = stage === 'returning';
+      const move = event.moves[second ? 1 : 0];
+      return `<strong>${event.kind === 'swap' ? second ? '2 of 2 · In return' : '1 of 2 · First gift' : 'Changing hands…'}</strong><p>${escape(move.fromName)} → ${escape(move.toName)} · ${escape(move.gift.title)}</p>`;
+    }
     const heading = event.finished ? 'That’s a wrap.' : `${event.nextIsYou ? 'You’re' : `${event.nextPlayerName}, you’re`} up${event.kind === 'steal' ? ' again' : ' next'}.`;
     const hint = event.finished ? 'Everyone’s final gift is ready in the results.' : event.kind === 'steal'
       ? 'Open a mystery or steal a different unlocked gift.' : 'Choose another unlocked gift to swap with.';
-    return `<div class="reveal-card transfer-card"><p class="reveal-eyebrow">A LITTLE FRIENDLY MISCHIEF</p><h2>${event.kind === 'steal' ? 'Stolen!' : event.finalSwap ? 'The final swap!' : 'A Chaos swap!'}</h2>${rows}<div class="transfer-next ${ready ? 'is-ready' : ''}" role="status" aria-live="polite" aria-atomic="true">${ready ? `<strong>${escape(heading)}</strong><p>${escape(hint)}</p>` : '<strong>Changing hands…</strong>'}</div></div>`;
+    return `<strong>${escape(heading)}</strong><p>${escape(hint)}</p>`;
   }
 
   function refresh(force = false) {
@@ -70,32 +80,40 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
     const key = `${stage}:${motion.matches}`;
     if (force || painted !== key) {
       const previousStage = painted.split(':')[0];
-      const keepOpening = !force && current.event.kind === 'open' && !motion.matches && painted.endsWith(':false');
+      const keepCard = !force && !motion.matches && painted.endsWith(':false');
       const elapsed = Math.max(0, time - current.startsAt);
       const revealAge = Math.max(0, time - current.revealsAt);
       const exitAge = Math.max(0, time - (current.endsAt - 250));
       const event = current.event;
       const revealed = ['revealed', 'leaving'].includes(stage);
-      if (keepOpening) {
+      if (keepCard) {
         const shell = root.querySelector('.gift-reveal');
         // Keep the card, image and wrapping mounted. Only seek an animation
         // when it first starts; changing its delay later would make it jump.
         if (previousStage === 'waiting') shell.style.setProperty('--elapsed', `${elapsed}ms`);
         if (revealed && !['revealed', 'leaving'].includes(previousStage)) shell.style.setProperty('--reveal-age', `${revealAge}ms`);
         if (stage === 'leaving') shell.style.setProperty('--exit-age', `${exitAge}ms`);
-        if (stage !== 'leaving') root.querySelector('.reveal-caption').innerHTML = openingCaption(event.gift, stage);
+        if (stage !== 'leaving') {
+          if (event.kind === 'open') root.querySelector('.reveal-caption').innerHTML = openingCaption(event.gift, stage);
+          else {
+            const caption = root.querySelector('.transfer-next');
+            caption.innerHTML = transferCaption(event, stage);
+            caption.classList.toggle('is-ready', revealed);
+          }
+        }
         shell.classList.toggle('is-waiting', stage === 'waiting');
+        shell.classList.toggle('is-returning', stage === 'returning');
         shell.classList.toggle('is-unwrapped', revealed);
         shell.classList.toggle('is-leaving', stage === 'leaving');
       } else {
       const content = motion.matches
-        ? `<div class="reveal-card"><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true"><h2>${revealed ? event.kind === 'open' ? escape(event.gift.title) : escape(transferAnnouncement(event)) : 'A moment together…'}</h2><p>${revealed ? 'The next turn will begin in a moment.' : 'Waiting for the shared reveal.'}</p></div></div>`
+        ? `<div class="reveal-card"><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true">${event.kind === 'open' ? `<h2>${revealed ? escape(event.gift.title) : 'A moment together…'}</h2><p>${revealed ? 'The next turn will begin in a moment.' : 'Waiting for the shared reveal.'}</p>` : `${revealed ? `<p>${escape(transferAnnouncement(event))}</p>` : ''}${transferCaption(event, stage)}`}</div></div>`
         : event.kind === 'open' ? opening(event, stage) : transfer(event, stage);
-      root.innerHTML = `<section class="gift-reveal synchronized ${event.kind !== 'open' ? 'transfer-reveal' : ''} ${stage === 'waiting' ? 'is-waiting' : ''} ${revealed ? 'is-unwrapped' : ''} ${stage === 'leaving' ? 'is-leaving' : ''}" aria-label="${event.kind === 'open' ? 'Gift opening' : 'Gift transfer'}" style="--elapsed:${elapsed}ms;--reveal-age:${revealAge}ms;--exit-age:${exitAge}ms">${content}</section>`;
+      root.innerHTML = `<section class="gift-reveal synchronized ${event.kind !== 'open' ? 'transfer-reveal' : ''} ${event.kind === 'swap' ? 'sequential-swap' : ''} ${stage === 'waiting' ? 'is-waiting' : ''} ${stage === 'returning' ? 'is-returning' : ''} ${revealed ? 'is-unwrapped' : ''} ${stage === 'leaving' ? 'is-leaving' : ''}" aria-label="${event.kind === 'open' ? 'Gift opening' : 'Gift transfer'}" style="--elapsed:${elapsed}ms;--reveal-age:${revealAge}ms;--exit-age:${exitAge}ms">${content}</section>`;
       }
       painted = key;
     }
-    const next = [current.startsAt, current.revealsAt, current.endsAt - 250, current.endsAt].find(deadline => deadline > time);
+    const next = [current.startsAt, current.secondTransferAt, current.revealsAt, current.endsAt - 250, current.endsAt].find(deadline => deadline > time);
     timer = schedule(refresh, Math.max(1, next - time));
   }
 
