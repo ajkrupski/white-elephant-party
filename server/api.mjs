@@ -1,0 +1,311 @@
+import { applyAction, createGame, getPublicState, GameError } from '../shared/game.mjs';
+
+const DAY = 86_400_000;
+const BODY_LIMIT = 16_384;
+const PBKDF2_ITERATIONS = 100_000;
+const encoder = new TextEncoder();
+const actionFields = {
+  gift: ['title', 'description', 'url', 'imageUrl'],
+  start: [], open: ['giftId', 'asPlayerId'], steal: ['giftId', 'asPlayerId'],
+  pass: ['asPlayerId'], pause: [], resume: [], undo: [], recover: ['playerId'],
+  remove: ['playerId'], end: [],
+};
+
+class ApiError extends Error {
+  constructor(code, message, status = 400, headers = {}) {
+    super(message);
+    this.code = code;
+    this.status = status;
+    this.headers = headers;
+  }
+}
+
+function hex(bytes) { return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''); }
+function unhex(value) { return Uint8Array.from(value.match(/.{2}/g), pair => parseInt(pair, 16)); }
+function randomId(bytes = 12) { return hex(crypto.getRandomValues(new Uint8Array(bytes))); }
+async function digest(value) { return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))); }
+
+function equalHash(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string' || left.length !== right.length) return false;
+  let different = 0;
+  for (let i = 0; i < left.length; i++) different |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return different === 0;
+}
+
+async function passwordHash(passphrase, salt, iterations = PBKDF2_ITERATIONS) {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(passphrase), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: unhex(salt), iterations, hash: 'SHA-256' }, key, 256);
+  return hex(new Uint8Array(bits));
+}
+
+async function recoveryToken(hostToken, roomId, playerId, requestId) {
+  // Deterministic only for the same authenticated host and exact request. This
+  // permits safe network retries without persisting a recoverable raw token.
+  const key = await crypto.subtle.importKey('raw', encoder.encode(hostToken), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`recover:${roomId}:${playerId}:${requestId}`))));
+}
+
+function json(value, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders } });
+}
+
+function textField(value, label, min, max, trim = true) {
+  if (typeof value !== 'string') throw new ApiError('invalid_input', `${label} is required.`);
+  const result = trim ? value.trim() : value;
+  if (result.length < min || result.length > max) throw new ApiError('invalid_input', `${label} must be ${min}–${max} characters.`);
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(result)) throw new ApiError('invalid_input', `${label} contains unsupported characters.`);
+  return result;
+}
+
+function retentionMs(env) {
+  const days = Number(env.ROOM_TTL_DAYS ?? 90);
+  return (Number.isInteger(days) && days >= 1 && days <= 365 ? days : 90) * DAY;
+}
+
+async function readJson(request) {
+  if (!(request.headers.get('content-type') || '').toLowerCase().startsWith('application/json')) {
+    throw new ApiError('invalid_content_type', 'Send this request as JSON.', 415);
+  }
+  const length = request.headers.get('content-length');
+  if (length && Number(length) > BODY_LIMIT) throw new ApiError('request_too_large', 'This request is too large.', 413);
+  if (!request.body) throw new ApiError('invalid_json', 'A JSON request body is required.');
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > BODY_LIMIT) {
+        await reader.cancel();
+        throw new ApiError('request_too_large', 'This request is too large.', 413);
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try {
+    const value = JSON.parse(new TextDecoder().decode(bytes));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+    return value;
+  } catch { throw new ApiError('invalid_json', 'The request body must be a JSON object.'); }
+}
+
+function publicState(room, viewerId) {
+  return { ...getPublicState(room.game, viewerId), version: room.version };
+}
+
+function corsOrigin(request, env) {
+  const origin = request.headers.get('origin');
+  if (!origin) return null;
+  const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean);
+  if (origin === new URL(request.url).origin || allowed.includes(origin)) return origin;
+  if (env.DEVELOPMENT === 'true' && /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(origin)) return origin;
+  throw new ApiError('origin_not_allowed', 'This website is not permitted to access the game service.', 403);
+}
+
+async function limit(store, key, windowMs, max, now) {
+  const result = await store.consumeLimit(key, windowMs, max, now);
+  if (!result.allowed) throw new ApiError('rate_limited', 'Too many attempts. Please wait and try again.', 429, { 'Retry-After': String(result.retryAfter) });
+}
+
+async function authenticate(request, room, store, ip, now) {
+  const match = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('authorization') || '');
+  if (match) {
+    const hash = await digest(match[1]);
+    const playerId = Object.keys(room.auth.players).find(id => equalHash(room.auth.players[id], hash));
+    if (playerId) return { playerId, token: match[1] };
+  }
+  await limit(store, `auth:${ip}`, 60_000, 60, now);
+  throw new ApiError('unauthorized', 'Your player session is missing or expired. Ask the host for a recovery link.', 401);
+}
+
+function csvCell(value) {
+  let text = value == null ? '' : String(value);
+  // Prevent formula execution if a result is opened in a spreadsheet.
+  if (/^[\s]*[=+@-]/.test(text)) text = `'${text}`;
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+async function route(request, { store, env, now, engineContext }) {
+  const url = new URL(request.url);
+  const pathname = url.pathname.replace(/\/$/, '');
+  if (pathname === '/api/health' && request.method === 'GET') return json({ ok: true });
+  if (!store) throw new ApiError('service_unavailable', 'Game storage is not configured yet.', 503);
+  const ip = await digest(request.headers.get('cf-connecting-ip') || 'unavailable');
+
+  if (pathname === '/api/rooms' && request.method === 'POST') {
+    await limit(store, `create:${ip}`, 3_600_000, 20, now);
+    if (!env.HOST_KEY) throw new ApiError('hosting_not_configured', 'The host access key has not been configured.', 503);
+    const body = await readJson(request);
+    if (typeof body.hostKey !== 'string' || !equalHash(await digest(body.hostKey), await digest(env.HOST_KEY))) {
+      throw new ApiError('invalid_host_key', 'The host access key is incorrect.', 403);
+    }
+    await limit(store, 'create:global', DAY, 200, now);
+    const title = textField(body.title, 'Party name', 1, 80);
+    const name = textField(body.name, 'Your name', 1, 32);
+    const passphrase = textField(body.passphrase, 'Party passphrase', 8, 128, false);
+    if (body.rules !== undefined && (body.rules === null || typeof body.rules !== 'object' || Array.isArray(body.rules))) {
+      throw new ApiError('invalid_rules', 'Party rules must be an object.');
+    }
+    const salt = randomId(16);
+    const passphraseRecord = { salt, iterations: PBKDF2_ITERATIONS, hash: await passwordHash(passphrase, salt) };
+    const token = randomId(32);
+    const playerId = randomId();
+    const id = randomId();
+    const room = {
+      id, version: 0, createdAt: now, expiresAt: now + retentionMs(env),
+      game: createGame({ id, title, hostId: playerId, hostName: name, rules: body.rules }),
+      auth: { passphrase: passphraseRecord, players: { [playerId]: await digest(token) } },
+      requests: [],
+    };
+    await store.purgeExpired(now);
+    if (!await store.createRoom(room)) throw new ApiError('conflict', 'Please try creating the party again.', 409);
+    return json({ roomId: id, token, playerId, state: publicState(room, playerId) }, 201);
+  }
+
+  const match = /^\/api\/rooms\/([a-f0-9]{24})(?:\/(join|actions|export))?$/.exec(pathname);
+  if (!match) throw new ApiError('not_found', 'This endpoint does not exist.', 404);
+  const [, roomId, resource] = match;
+
+  if (resource === 'join' && request.method === 'POST') {
+    await limit(store, `join:${ip}`, 60_000, 60, now);
+    await limit(store, `join:room:${roomId}`, 600_000, 200, now);
+    const body = await readJson(request);
+    const name = textField(body.name, 'Your name', 1, 32);
+    const passphrase = textField(body.passphrase, 'Party passphrase', 8, 128, false);
+    let room = await store.getRoom(roomId);
+    if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
+    const saved = room.auth.passphrase;
+    if (!equalHash(await passwordHash(passphrase, saved.salt, saved.iterations), saved.hash)) {
+      throw new ApiError('invalid_passphrase', 'The party passphrase is incorrect.', 401);
+    }
+    const token = randomId(32);
+    const playerId = randomId();
+    const tokenHash = await digest(token);
+    // Join requests do not have a client revision. Retry only the CAS, preserving
+    // all concurrent participants and rechecking lobby/name constraints each time.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (room.expiresAt <= now) throw new ApiError('not_found', 'This party has expired.', 404);
+      const updated = structuredClone(room);
+      updated.game = applyAction(room.game, room.game.hostId, { type: 'join', playerId, name }, engineContext);
+      updated.version++;
+      updated.auth.players[playerId] = tokenHash;
+      if (await store.saveRoom(updated, room.version)) return json({ roomId, token, playerId, state: publicState(updated, playerId) }, 201);
+      room = await store.getRoom(roomId);
+      if (!room) break;
+    }
+    throw new ApiError('version_conflict', 'Other players are joining. Please try again.', 409);
+  }
+
+  const room = await store.getRoom(roomId);
+  if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
+  const auth = await authenticate(request, room, store, ip, now);
+
+  if (!resource && request.method === 'GET') return json({ state: publicState(room, auth.playerId) });
+
+  if (resource === 'export' && request.method === 'GET') {
+    if (auth.playerId !== room.game.hostId) throw new ApiError('forbidden', 'Only the host can export the results.', 403);
+    if (room.game.phase !== 'finished') throw new ApiError('not_finished', 'Results can be exported after the party finishes.', 409);
+    const state = publicState(room, auth.playerId);
+    const rows = [['Gift', 'Given by', 'Won by', 'Gift link'], ...state.results.map(result => [result.title, result.giverName, result.winnerName, result.url])];
+    return new Response('\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n', {
+      headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="white-elephant-results.csv"' },
+    });
+  }
+
+  if (resource === 'actions' && request.method === 'POST') {
+    await limit(store, `action:${roomId}:${auth.playerId}`, 60_000, 120, now);
+    const body = await readJson(request);
+    if (typeof body.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,96}$/.test(body.requestId)) {
+      throw new ApiError('invalid_request_id', 'A unique request ID is required.');
+    }
+    if (!Number.isSafeInteger(body.expectedVersion) || body.expectedVersion < 0) {
+      throw new ApiError('invalid_version', 'A valid game version is required.');
+    }
+    if (!Object.hasOwn(actionFields, body.type)) throw new ApiError('invalid_action', 'This game action is not supported.');
+    const action = { type: body.type };
+    for (const field of actionFields[body.type]) if (Object.hasOwn(body, field)) action[field] = body[field];
+    const fingerprint = await digest(JSON.stringify(action));
+    const prior = room.requests.find(entry => entry.id === body.requestId && entry.actorId === auth.playerId);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) throw new ApiError('request_conflict', 'This request ID was already used for another action.', 409);
+      if (prior.type === 'recover') {
+        const token = await recoveryToken(auth.token, roomId, prior.playerId, body.requestId);
+        if (!equalHash(await digest(token), room.auth.players[prior.playerId])) {
+          throw new ApiError('recovery_superseded', 'A newer recovery link was issued for this player.', 409);
+        }
+        return json({ state: publicState(room, auth.playerId), recoveryToken: token, playerId: prior.playerId });
+      }
+      return json({ state: publicState(room, auth.playerId) });
+    }
+    if (body.expectedVersion !== room.version) throw new ApiError('version_conflict', 'The game has changed. Refreshing the board—please try your action again.', 409);
+
+    const updated = structuredClone(room);
+    let extra = {};
+    if (action.type === 'recover') {
+      if (auth.playerId !== room.game.hostId) throw new ApiError('forbidden', 'Only the host can recover a player session.', 403);
+      if (action.playerId === room.game.hostId || !Object.hasOwn(room.auth.players, action.playerId)) {
+        throw new ApiError('invalid_player', 'Choose a guest to issue a recovery link.');
+      }
+      const token = await recoveryToken(auth.token, roomId, action.playerId, body.requestId);
+      updated.auth.players[action.playerId] = await digest(token);
+      extra = { recoveryToken: token, playerId: action.playerId };
+    } else {
+      updated.game = applyAction(room.game, auth.playerId, action, engineContext);
+      if (action.type === 'remove') delete updated.auth.players[action.playerId];
+    }
+    updated.version++;
+    updated.requests = [...room.requests, { id: body.requestId, actorId: auth.playerId, fingerprint, type: action.type, ...(action.type === 'recover' ? { playerId: action.playerId } : {}) }].slice(-512);
+    if (!await store.saveRoom(updated, room.version)) {
+      const latest = await store.getRoom(roomId);
+      const accepted = latest?.requests.find(entry => entry.id === body.requestId && entry.actorId === auth.playerId);
+      // Concurrent retries of the same command return the committed state.
+      if (accepted?.fingerprint === fingerprint) {
+        if (action.type === 'recover' && !equalHash(await digest(extra.recoveryToken), latest.auth.players[action.playerId])) {
+          throw new ApiError('recovery_superseded', 'A newer recovery link was issued for this player.', 409);
+        }
+        return json({ state: publicState(latest, auth.playerId), ...extra });
+      }
+      throw new ApiError('version_conflict', 'Someone else acted first. Refreshing the board—please try again.', 409);
+    }
+    return json({ state: publicState(updated, auth.playerId), ...extra });
+  }
+
+  throw new ApiError('method_not_allowed', 'This request method is not supported.', 405);
+}
+
+/** Shared Worker and local HTTP entry point. Does not serve static assets. */
+export async function handleApi(request, { store, env = {}, now = Date.now(), engineContext = {} } = {}) {
+  if (!new URL(request.url).pathname.startsWith('/api/')) return null;
+  let origin = null;
+  let response;
+  try {
+    origin = corsOrigin(request, env);
+    if (request.method === 'OPTIONS') response = new Response(null, { status: 204 });
+    else response = await route(request, { store, env, now, engineContext });
+  } catch (error) {
+    if (error instanceof ApiError || error instanceof GameError) {
+      response = json({ error: { code: error.code, message: error.message } }, error.status || 400, error.headers);
+    } else {
+      // Avoid logging request bodies, bearer tokens, game state, or gift contents.
+      console.error('Game service error:', error?.name || 'Error');
+      response = json({ error: { code: 'internal_error', message: 'The game service could not complete that request. Please try again.' } }, 500);
+    }
+  }
+  response.headers.set('Cache-Control', 'no-store, private');
+  response.headers.set('X-Content-Type-Options', 'nosniff');
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  response.headers.set('Vary', 'Origin');
+  if (origin) {
+    response.headers.set('Access-Control-Allow-Origin', origin);
+    response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    response.headers.set('Access-Control-Expose-Headers', 'Content-Disposition, Retry-After');
+    response.headers.set('Access-Control-Max-Age', '600');
+  }
+  return response;
+}

@@ -1,0 +1,58 @@
+# White Elephant implementation contract
+
+Build a public, original White Elephant app for a remote team. Public shell; rooms protected by server-checked passphrases and opaque per-player tokens. No accounts needed for guests. Host creation uses a separate server-configured HOST_KEY. No shipping addresses collected.
+
+## Ownership and delivery
+- Frontend agent: `public/index.html`, `public/app.js`, `public/styles.css`, any `public/` assets. Accessible, responsive and polished.
+- Engine agent: `shared/game.mjs`, `tests/game.test.mjs`. Pure rules and viewer-safe state.
+- Backend agent: `server/` modules, `migrations/`, `tests/api.test.mjs`. D1 production adapter, file persistence locally, authentication and HTTP API.
+- Root: package/build/deployment configuration, integration, browser verification, GitHub repository, documentation.
+
+## Runtime
+Vanilla ES modules in the browser. Node 18+ local dev server. A bundled Cloudflare Worker exports `fetch(request, env, ctx)`. Production persistence uses D1 binding `DB`. Small complete room state saved with optimistic revision comparison in one atomic row update. Poll once per second while playing, every 3 seconds in lobby; refetch on focus/reconnect. The first release uses HTTP polling rather than WebSockets. No automatic link scraping or image uploads.
+
+## HTTP API (JSON, no sensitive values in URLs)
+- `GET /api/health` -> `{ok:true}`.
+- `POST /api/rooms` body `{hostKey,title,name,passphrase,rules:{maxSteals,finalSwap}}` -> `{roomId,token,playerId,state}`. Host is also a player. Title 1..80; names 1..32; passphrase 8..128. Host key required outside local development; fail closed when not configured in production.
+- `POST /api/rooms/:id/join` body `{name,passphrase}` -> same session response. Joining allowed only in lobby; reject duplicate names rather than allowing impersonation.
+- `GET /api/rooms/:id` with `Authorization: Bearer TOKEN` -> `{state}`.
+- `POST /api/rooms/:id/actions` with Bearer token body `{requestId,expectedVersion,type,...payload}` -> `{state}`. Actions: `gift` with `{title,description,url,imageUrl}`; `start`; `open` with `{giftId,asPlayerId?}`; `steal` with `{giftId,asPlayerId?}`; `pass` (final swap declined, `{asPlayerId?}`); `pause`; `resume`; `undo`; `recover` with `{playerId}` -> `{state,recoveryToken,playerId}` (host rotates guest token; never host); `remove` with `{playerId}` (lobby only, never host); `end` (host ends early with explicit UI confirmation). Normal host acting on behalf of the active player allowed, marked in history.
+- `GET /api/rooms/:id/export` authorized host only -> downloadable CSV. Results only after finished.
+- Errors `{error:{code,message}}` with appropriate 400/401/403/404/409/429. Version mismatch is 409, refetch state; preserve form text.
+- Set no-store for API responses. Production CORS allows configured `ALLOWED_ORIGINS` (comma separated), same origin, and localhost only in dev. CORS is not authorization.
+
+## Shared engine module exports
+- `createGame({id,title,hostId,hostName,rules})` returns game with host participant, `phase:'lobby'`, `paused:false`.
+- `applyAction(game, actorId, action, context = {})` returns a NEW game, throws `GameError` with `.code`, `.status`. Actor is server-authenticated. Context can supply `shuffle` for deterministic tests; default random shuffle at start.
+- `getPublicState(game, viewerId)` returns the shape below. Must not leak other unopened gifts' details, submitters, descriptions, links, or images, including history/undo.
+- `GameError` export.
+
+Engine stores game fields and `history` (human-readable event objects `{id,text,at}`; avoid unrevealed secrets), plus bounded internal undo snapshots if convenient. Service adds `version` to returned public state; version starts at 0 and increments on every mutation. Backend handles join by engine action `join` with `{playerId,name}` from trusted server. Engine need not handle token recovery; backend appends generic event/version if desired.
+
+Public state:
+```
+{
+ id,title,phase:'lobby'|'playing'|'final'|'finished',paused,
+ hostId,myId,isHost,version,
+ rules:{maxSteals:3,finalSwap:true},
+ players:[{id,name,giftSubmitted,heldGiftId:null,turnNumber:null}],
+ gifts:[{id,opened,ownerId:null,stealCount:0,locked:false,title:null,description:null,url:null,imageUrl:null,submittedBy:null}],
+ myGift:null|{id,title,description,url,imageUrl},
+ turnOrder:[],activePlayerId:null,blockedGiftId:null,
+ history:[{id,text,at}],
+ canUndo:false,
+ results:[] // finished: {giftId,title,url,imageUrl,giverId,giverName,winnerId,winnerName}; unclaimed gifts have null winner
+}
+```
+
+## Rules and correctness
+2..50 players; one gift each to start. Host starts and freezes roster/submissions. Shuffle once. First player opens. A player can open an unopened gift or steal an opened, unlocked gift they do not own; cannot steal back the immediately stolen gift. Displaced player acts next. Opening ends the steal chain and advances the regular turn. Track regular turn index independently of active player. Max steals configurable 1..5 (default 3), gift locks on reaching limit. Optional final phase lets first player decline or directly swap their owned gift for an unlocked other gift; honor lock on their own gift too; no new steal chain; then finish. If final swap cannot happen, finish. Host pause prevents player actions. Host may act for active player with asPlayerId; guest may not. Undo last gameplay action restores previous state without decrementing server revision; revealed gifts must never become secret again (remember revealed IDs so previously seen details stay visible). Lobby edits/joins not undoable. Finished early supports unclaimed results. Disallow any arbitrary state writes.
+
+## Security and persistence
+Passphrases salted and hashed with WebCrypto PBKDF2. High-entropy tokens generated server-side, only hashes stored. Persist room state, version, auth and bounded deduplication request IDs in one CAS record. Validate version inside write; reject stale updates. Rate limit join/create attempts with persistent counters (global and room/IP as suitable) and bounded request sizes. Avoid logging secrets. Gift text rendered as text; only http(s) URLs permitted (no embedded user credentials). Never send internal room/auth record to browser. Expire sessions/rooms with documented retention, e.g. 90 days. Host key stored only in env/config ignored locally.
+
+## Practice mode
+Browser-only sandbox labelled Practice, using the shared engine imported at `./game.mjs`. Seed 5 named players and example gifts locally; host can act on each turn. Does not call backend or use host key; clear Reset practice control. Real rooms always use API.
+
+## Acceptance
+Tests for turn chains, final swap, limits, host authorization, hidden gifts, stale/repeated actions, session recovery, persistence restart. Browser check lobby, submission, board and mobile layout. New public GitHub repository with full source and deployment guide; frontend published via GitHub Pages if available, backend deployed through available Cloudflare hosting. No credentials in source or commits.
