@@ -1,4 +1,5 @@
 import { createGame, applyAction, getPublicState } from './game.mjs';
+import { createGiftReveal } from './reveal.mjs';
 
 const app = document.querySelector('#app');
 const modalRoot = document.querySelector('#modal-root');
@@ -27,6 +28,7 @@ let recoverValue = '';
 let hostRecoveryRequestId = null;
 let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', ending: 'classic' }, hostRecovery: {}, gift: {} };
 let giftDraftRoom = null;
+const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, onComplete: render, announce: toast });
 
 const paths = {
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
@@ -71,7 +73,7 @@ function isChaosFinish() { return state?.rules.finishMode === 'chaos'; }
 function endingLabel() { return isChaosFinish() ? 'Chaos finish' : state?.rules.finalSwap ? 'Classic final swap' : 'No final swap'; }
 function practiceStorageKey() { return practiceMode === 'chaos' ? CHAOS_PRACTICE_KEY : PRACTICE_KEY; }
 function activeActor() { return practice || (state?.isHost && hostActing) ? state?.activePlayerId : state?.myId; }
-function canAct() { return !!(isGame() && !state.paused && activeActor() === state.activePlayerId && !busy && connection !== 'offline'); }
+function canAct() { return !!(isGame() && !state.paused && activeActor() === state.activePlayerId && !busy && !giftReveal.active && connection !== 'offline'); }
 function inviteUrl(id = roomId) { return `${location.origin}${location.pathname}${location.search}#room=${encodeURIComponent(id)}`; }
 
 function readStored(key) { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } }
@@ -230,6 +232,7 @@ function acceptState(next) {
     giftDraftRoom = next.id;
     drafts.gift = { title: next.myGift?.title || '', description: next.myGift?.description || '', url: next.myGift?.url || '', imageUrl: next.myGift?.imageUrl || '' };
   }
+  giftReveal.update(state, next);
   state = next;
   // Upgrade older saved sessions with role metadata, without storing host secrets.
   if (!practice && session?.token && next.id === roomId && session.isHost !== next.isHost) {
@@ -268,6 +271,7 @@ async function loadState({quiet = false} = {}) {
     if (generation !== routeGeneration || busy) return;
     if ([401,403,404].includes(e.status)) {
       const wasHost = !!(state?.isHost || session?.isHost);
+      giftReveal.clear();
       state = null; session = null; connection = 'connected';
       error = e.status === 404 ? 'We couldn’t find that party. Check the invitation with your host.' : wasHost ? 'Your host session is no longer active. Restore your host access below; the party and guests are safe.' : 'This seat needs a new key. Ask your host for a recovery key to rejoin.';
       drafts.join.room = roomId;
@@ -317,6 +321,7 @@ function showPracticeState() {
 async function route() {
   const generation = ++routeGeneration;
   clearTimeout(pollTimer);
+  giftReveal.clear();
   closeModal();
   hostRecoveryRequestId = null;
   drafts.hostRecovery.hostKey = '';
@@ -353,6 +358,7 @@ async function route() {
 
 async function doAction(type, payload = {}) {
   if (busy || !state) return;
+  if (giftReveal.active && ['open','steal','pass'].includes(type)) return;
   const generation = routeGeneration;
   const actionRoom = roomId;
   const actionToken = session?.token;
@@ -567,5 +573,8 @@ window.addEventListener('hashchange',route);
 window.addEventListener('online',()=>{loadState();schedulePoll();});
 window.addEventListener('offline',()=>{if(!practice && state){connection='offline';render();}});
 window.addEventListener('focus',()=>{loadState({quiet:true});schedulePoll();});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){loadState({quiet:true});schedulePoll();}});
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) { giftReveal.clear(); render(); }
+  else { loadState({quiet:true}); schedulePoll(); }
+});
 await route();

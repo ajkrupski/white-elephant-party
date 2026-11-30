@@ -21,6 +21,7 @@ Each participant submits a gift title and can add a description, shopping link, 
 - Concealed gifts: other gifts' details are withheld by the API until revealed.
 - Random turn order, 1–5 steals per gift, no immediate steal-back during regular play, and a choice of endings: classic final swap, Chaos finish, or no final swap.
 - Automatic board updates, pause/resume, host play on behalf of an absent player, undo, and early finish.
+- A brief animated unwrapping and confetti reveal for everyone watching, with a simple message for reduced-motion preferences. Refreshing or rejoining does not replay old openings.
 - Persistent room state and CSV results export.
 - Responsive keyboard-accessible interface and a local practice mode.
 
