@@ -47,6 +47,45 @@ async function recoveryToken(hostToken, roomId, playerId, requestId) {
   return hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`recover:${roomId}:${playerId}:${requestId}`))));
 }
 
+async function organizerCode(masterCode, organizer) {
+  // The unique request ID and random record ID make retries deterministic without
+  // storing an encrypted or plaintext copy of the organizer's bearer credential.
+  const key = await crypto.subtle.importKey('raw', encoder.encode(masterCode), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signed = await crypto.subtle.sign('HMAC', key, encoder.encode(`organizer-code:v1:${organizer.id}:${organizer.requestId}`));
+  return `weo_${hex(new Uint8Array(signed))}`;
+}
+
+function publicOrganizer(organizer) {
+  return { id: organizer.id, label: organizer.label, createdAt: organizer.createdAt, revokedAt: organizer.revokedAt };
+}
+
+async function requireMaster(env, supplied) {
+  if (!env.HOST_KEY) throw new ApiError('hosting_not_configured', 'The master code has not been configured.', 503);
+  if (typeof supplied !== 'string' || supplied.length > 256 || !equalHash(await digest(supplied), await digest(env.HOST_KEY))) {
+    throw new ApiError('invalid_master_code', 'The master code is incorrect.', 403);
+  }
+}
+
+async function hostingPrincipal(store, env, supplied, errorCode = 'invalid_host_key') {
+  if (!env.HOST_KEY) throw new ApiError('hosting_not_configured', 'The master code has not been configured.', 503);
+  if (typeof supplied !== 'string' || supplied.length > 256) {
+    throw new ApiError(errorCode, 'The organizer or master code is incorrect or has been revoked.', 403);
+  }
+  const hash = await digest(supplied);
+  if (equalHash(hash, await digest(env.HOST_KEY))) return { organizerId: null };
+  if (/^weo_[a-f0-9]{64}$/.test(supplied)) {
+    const organizer = await store.getOrganizerByCodeHash(hash);
+    if (organizer && organizer.revokedAt === null) return { organizerId: organizer.id };
+  }
+  throw new ApiError(errorCode, 'The organizer or master code is incorrect or has been revoked.', 403);
+}
+
+async function requireActiveOrganizer(store, principal, errorCode = 'invalid_host_key') {
+  if (!principal.organizerId) return;
+  const organizer = await store.getOrganizer(principal.organizerId);
+  if (!organizer || organizer.revokedAt !== null) throw new ApiError(errorCode, 'This organizer code has been revoked. Contact the site owner.', 403);
+}
+
 function json(value, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders } });
 }
@@ -139,13 +178,52 @@ async function route(request, { store, env, now, engineContext }) {
   if (!store) throw new ApiError('service_unavailable', 'Game storage is not configured yet.', 503);
   const ip = await digest(request.headers.get('cf-connecting-ip') || 'unavailable');
 
+  const organizerEndpoint = /^\/api\/organizers\/(list|create|([a-f0-9]{24})\/revoke)$/.exec(pathname);
+  if (organizerEndpoint) {
+    if (request.method !== 'POST') throw new ApiError('method_not_allowed', 'Use a JSON POST request for organizer management.', 405);
+    await limit(store, `organizer-admin:${ip}`, 600_000, 60, now);
+    const body = await readJson(request);
+    await requireMaster(env, body.masterCode);
+    if (organizerEndpoint[1] === 'list') {
+      return json({ organizers: (await store.listOrganizers()).map(publicOrganizer) });
+    }
+    if (organizerEndpoint[2]) {
+      const organizer = await store.revokeOrganizer(organizerEndpoint[2], now);
+      if (!organizer) throw new ApiError('organizer_not_found', 'This organizer code does not exist.', 404);
+      return json({ organizer: publicOrganizer(organizer) });
+    }
+    const label = textField(body.label, 'Organizer label', 1, 80);
+    if (/[\r\n\t]/.test(label)) throw new ApiError('invalid_input', 'Organizer labels must fit on one line.');
+    if (typeof body.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,96}$/.test(body.requestId)) {
+      throw new ApiError('invalid_request_id', 'A unique request ID is required.');
+    }
+    let organizer = await store.getOrganizerByRequestId(body.requestId);
+    if (!organizer) {
+      await limit(store, 'organizer-create:global', DAY, 200, now);
+      const proposed = { id: randomId(), label, requestId: body.requestId, createdAt: now, revokedAt: null };
+      const code = await organizerCode(env.HOST_KEY, proposed);
+      proposed.codeHash = await digest(code);
+      if (await store.createOrganizer(proposed)) organizer = proposed;
+      else organizer = await store.getOrganizerByRequestId(body.requestId);
+      if (!organizer) {
+        if ((await store.listOrganizers()).length >= 1000) throw new ApiError('organizer_limit', 'The site has reached its organizer-code limit.', 409);
+        throw new ApiError('organizer_conflict', 'Please try creating this organizer code again.', 409);
+      }
+    }
+    if (organizer.label !== label) throw new ApiError('request_conflict', 'This request ID was already used for another organizer label.', 409);
+    if (organizer.revokedAt !== null) throw new ApiError('organizer_revoked', 'This organizer code was revoked. Create a new code with a new request.', 409);
+    const code = await organizerCode(env.HOST_KEY, organizer);
+    if (!equalHash(await digest(code), organizer.codeHash)) {
+      throw new ApiError('organizer_code_unavailable', 'The master code changed since this code was created. Create a new code with a new request.', 409);
+    }
+    return json({ organizer: publicOrganizer(organizer), code }, 201);
+  }
+
   if (pathname === '/api/rooms' && request.method === 'POST') {
     await limit(store, `create:${ip}`, 3_600_000, 20, now);
     if (!env.HOST_KEY) throw new ApiError('hosting_not_configured', 'The host access key has not been configured.', 503);
     const body = await readJson(request);
-    if (typeof body.hostKey !== 'string' || !equalHash(await digest(body.hostKey), await digest(env.HOST_KEY))) {
-      throw new ApiError('invalid_host_key', 'The host access key is incorrect.', 403);
-    }
+    const principal = await hostingPrincipal(store, env, body.hostKey);
     await limit(store, 'create:global', DAY, 200, now);
     const title = textField(body.title, 'Party name', 1, 80);
     const name = textField(body.name, 'Your name', 1, 32);
@@ -159,13 +237,16 @@ async function route(request, { store, env, now, engineContext }) {
     const playerId = randomId();
     const id = randomId();
     const room = {
-      id, version: 0, createdAt: now, expiresAt: now + retentionMs(env),
+      id, version: 0, createdAt: now, expiresAt: now + retentionMs(env), organizerId: principal.organizerId,
       game: createGame({ id, title, hostId: playerId, hostName: name, rules: body.rules }),
       auth: { passphrase: passphraseRecord, players: { [playerId]: await digest(token) } },
       requests: [],
     };
     await store.purgeExpired(now);
-    if (!await store.createRoom(room)) throw new ApiError('conflict', 'Please try creating the party again.', 409);
+    if (!await store.createRoom(room, principal.organizerId)) {
+      await requireActiveOrganizer(store, principal);
+      throw new ApiError('conflict', 'Please try creating the party again.', 409);
+    }
     await sweepExpiredPhotos(env.BUCKET, now);
     return json({ roomId: id, token, playerId, state: publicState(room, playerId, now) }, 201);
   }
@@ -181,15 +262,16 @@ async function route(request, { store, env, now, engineContext }) {
     await limit(store, `host-recovery:${ip}`, 600_000, 20, now);
     if (!env.HOST_KEY) throw new ApiError('hosting_not_configured', 'The host access key has not been configured.', 503);
     const body = await readJson(request);
-    if (typeof body.hostKey !== 'string' || !equalHash(await digest(body.hostKey), await digest(env.HOST_KEY))) {
-      throw new ApiError('invalid_host_credentials', 'The host access key or party codeword is incorrect.', 403);
-    }
+    const principal = await hostingPrincipal(store, env, body.hostKey, 'invalid_host_credentials');
     const passphrase = textField(body.passphrase, 'Party codeword', 8, 128, false);
     if (typeof body.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,96}$/.test(body.requestId)) {
       throw new ApiError('invalid_request_id', 'A unique request ID is required.');
     }
     let room = await store.getRoom(roomId);
     if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
+    if (principal.organizerId && room.organizerId !== principal.organizerId) {
+      throw new ApiError('invalid_host_credentials', 'This organizer code cannot recover this party.', 403);
+    }
     const saved = room.auth.passphrase;
     if (!equalHash(await passwordHash(passphrase, saved.salt, saved.iterations), saved.hash)) {
       throw new ApiError('invalid_host_credentials', 'The host access key or party codeword is incorrect.', 403);
@@ -197,11 +279,15 @@ async function route(request, { store, env, now, engineContext }) {
     const playerId = room.game.hostId;
     // Domain separation keeps these tokens distinct from guest recovery tokens.
     // A lost response can be retried without persisting raw tokens or secrets.
-    const token = await recoveryToken(env.HOST_KEY, roomId, playerId, `host:${body.requestId}`);
+    const token = await recoveryToken(body.hostKey, roomId, playerId, `host:${body.requestId}`);
     const tokenHash = await digest(token);
-    const fingerprint = await digest(JSON.stringify({ type: 'recover-host' }));
+    const fingerprint = await digest(JSON.stringify({ type: 'recover-host', ...(principal.organizerId ? { organizerId: principal.organizerId } : {}) }));
     for (let attempt = 0; attempt < 5; attempt++) {
       if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
+      await requireActiveOrganizer(store, principal, 'invalid_host_credentials');
+      if (principal.organizerId && room.organizerId !== principal.organizerId) {
+        throw new ApiError('invalid_host_credentials', 'This organizer code cannot recover this party.', 403);
+      }
       const prior = room.requests.find(entry => entry.id === body.requestId && entry.actorId === playerId);
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new ApiError('request_conflict', 'This request ID was already used for another action.', 409);
@@ -216,7 +302,7 @@ async function route(request, { store, env, now, engineContext }) {
       updated.requests = [...room.requests, { id: body.requestId, actorId: playerId, fingerprint, type: 'recover-host' }].slice(-512);
       // Only the host credential changes. Preserve all gameplay and guest sessions,
       // retrying against the latest room if a guest acts during recovery.
-      if (await store.saveRoom(updated, room.version)) return json({ roomId, token, playerId, state: publicState(updated, playerId, now) });
+      if (await store.saveRoom(updated, room.version, principal.organizerId)) return json({ roomId, token, playerId, state: publicState(updated, playerId, now) });
       room = await store.getRoom(roomId);
     }
     throw new ApiError('version_conflict', 'The party is busy. Please try recovering host access again.', 409);

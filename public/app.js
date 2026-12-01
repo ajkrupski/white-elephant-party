@@ -3,6 +3,7 @@ import { createGiftReveal } from './reveal.mjs';
 import { createPresentation, presentationState, createServerClock } from './timeline.mjs';
 import { preparePhoto } from './photos.mjs';
 import { createPhotoView } from './photo-view.mjs';
+import { createOrganizerManager } from './organizers.mjs';
 
 const app = document.querySelector('#app');
 const modalRoot = document.querySelector('#modal-root');
@@ -31,6 +32,7 @@ let recoverValue = '';
 let hostRecoveryRequestId = null;
 let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', ending: 'classic' }, hostRecovery: {}, gift: {} };
 let giftDraftRoom = null;
+let organizerManager = null;
 let selectedPhoto = null;
 let photoWorking = false;
 let photoSelection = 0;
@@ -108,20 +110,20 @@ function entryForm() {
   const hostTab = isCreate || isHostRecovery;
   let form;
   if (isHostRecovery) {
-    form = `<form id="host-recovery-form" data-form="hostRecovery"><label class="field"><span>Party code or invitation link</span><input name="room" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${value('hostRecovery','room',roomId || drafts.join.room || '')}" placeholder="Paste the code or link"></label><label class="field"><span>Host access key</span><input name="hostKey" type="password" required autocomplete="off" placeholder="Your private organizer key" value="${value('hostRecovery','hostKey')}"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required maxlength="128" autocomplete="off" placeholder="The codeword for this party" value="${value('hostRecovery','passphrase')}"></label><p class="form-intro">Your game, gifts and guests stay as they are. Your previous host browser will be signed out.</p><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Restoring your seat…' : 'Restore host access'}${icon('key')}</button><p class="entry-footer">${icon('lock')} Keep your host access key private.</p></form><button class="text-button recovery-toggle" data-action="entry-create">Hosting a new party instead?</button>`;
+    form = `<form id="host-recovery-form" data-form="hostRecovery"><label class="field"><span>Party code or invitation link</span><input name="room" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${value('hostRecovery','room',roomId || drafts.join.room || '')}" placeholder="Paste the code or link"></label><label class="field"><span>Host code</span><input name="hostKey" type="password" required autocomplete="off" placeholder="The code used to create this party" value="${value('hostRecovery','hostKey')}"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required maxlength="128" autocomplete="off" placeholder="The codeword for this party" value="${value('hostRecovery','passphrase')}"></label><p class="form-intro">Your game, gifts and guests stay as they are. Your previous host browser will be signed out.</p><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Restoring your seat…' : 'Restore host access'}${icon('key')}</button><p class="entry-footer">${icon('lock')} Keep your host code private.</p></form><button class="text-button recovery-toggle" data-action="entry-create">Hosting a new party instead?</button>`;
   } else if (isCreate) {
-    form = `<form id="create-form" data-form="create"><label class="field"><span>Party name</span><input name="title" required maxlength="80" autocomplete="off" value="${value('create','title')}" placeholder="The team gift swap"></label><label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('create','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" value="${value('create','passphrase')}"><small>Share this privately with your guests.</small></label><div class="field-row"><label class="field"><span>Steals before a gift locks</span><select name="maxSteals">${[1,2,3,4,5].map(n=>`<option value="${n}" ${String(drafts.create.maxSteals) === String(n) ? 'selected' : ''}>${n} ${n === 1 ? 'steal' : 'steals'}</option>`).join('')}</select></label><label class="field"><span>Host access key</span><input type="password" name="hostKey" autocomplete="off" placeholder="Your organizer key" value="${value('create','hostKey')}"></label></div><label class="field"><span>How should the party end?</span><select name="ending" aria-describedby="ending-help"><option value="classic" ${drafts.create.ending === 'classic' ? 'selected' : ''}>Classic final swap</option><option value="chaos" ${drafts.create.ending === 'chaos' ? 'selected' : ''}>Chaos finish</option><option value="none" ${drafts.create.ending === 'none' ? 'selected' : ''}>No final swap</option></select><small id="ending-help">Classic gives the first player one last choice. Chaos keeps everyone with an unlocked gift swapping until fewer than two remain.</small></label><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Getting things ready…' : 'Create your party'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} Guests won’t need the host access key.</p></form>`;
+    form = `<form id="create-form" data-form="create"><label class="field"><span>Party name</span><input name="title" required maxlength="80" autocomplete="off" value="${value('create','title')}" placeholder="The team gift swap"></label><label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('create','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" value="${value('create','passphrase')}"><small>Share this privately with your guests.</small></label><div class="field-row"><label class="field"><span>Steals before a gift locks</span><select name="maxSteals">${[1,2,3,4,5].map(n=>`<option value="${n}" ${String(drafts.create.maxSteals) === String(n) ? 'selected' : ''}>${n} ${n === 1 ? 'steal' : 'steals'}</option>`).join('')}</select></label><label class="field"><span>Host code</span><input type="password" name="hostKey" autocomplete="off" placeholder="Your organizer code" value="${value('create','hostKey')}"></label></div><label class="field"><span>How should the party end?</span><select name="ending" aria-describedby="ending-help"><option value="classic" ${drafts.create.ending === 'classic' ? 'selected' : ''}>Classic final swap</option><option value="chaos" ${drafts.create.ending === 'chaos' ? 'selected' : ''}>Chaos finish</option><option value="none" ${drafts.create.ending === 'none' ? 'selected' : ''}>No final swap</option></select><small id="ending-help">Classic gives the first player one last choice. Chaos keeps everyone with an unlocked gift swapping until fewer than two remain.</small></label><button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Getting things ready…' : 'Create your party'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} Guests won’t need the host access key.</p></form>`;
   } else {
     form = `<form id="join-form" data-form="join"><label class="field"><span>Party code or invitation link</span><input name="room" required autocomplete="off" autocapitalize="none" spellcheck="false" value="${value('join','room',roomId || '')}" placeholder="Paste the code or link"></label>${isRecovery ? `<label class="field"><span>Recovery key</span><input name="recovery" type="password" required autocomplete="off" value="${value('join','recovery')}" placeholder="Paste your private recovery key"></label>` : `<label class="field"><span>Your name</span><input name="name" required maxlength="32" autocomplete="nickname" value="${value('join','name')}" placeholder="What should we call you?"></label><label class="field"><span>Party codeword</span><input name="passphrase" type="password" required maxlength="128" autocomplete="off" value="${value('join','passphrase')}" placeholder="The secret your host shared"></label>`}<button class="btn btn-primary btn-full" type="submit"${disabled(busy)}>${busy ? 'Finding your seat…' : isRecovery ? 'Rejoin your party' : 'Let me in'}${icon('arrow')}</button><p class="entry-footer">${icon('lock')} A private party. No guest accounts needed.</p></form><button class="text-button recovery-toggle" data-action="${isRecovery ? 'entry-join' : 'entry-recover'}">${isRecovery ? 'Joining for the first time?' : 'Already joined? Use a recovery key'}</button>`;
   }
-  return `<div class="entry-card"><div class="entry-tabs" role="tablist" aria-label="Join or host"><button class="entry-tab ${!hostTab ? 'active' : ''}" role="tab" aria-selected="${!hostTab}" data-action="entry-join">Join a party</button><button class="entry-tab ${hostTab ? 'active' : ''}" role="tab" aria-selected="${hostTab}" data-action="entry-create">Host a party</button></div>${errorBanner()}<h2>${isHostRecovery ? 'Your party is right here.' : isCreate ? 'Make room for a little fun.' : isRecovery ? 'Welcome back.' : 'Your people. Your party.'}</h2><p class="form-intro">${isHostRecovery ? 'Restore your host seat with your host access key and party codeword.' : isCreate ? 'Set the scene. We’ll take care of the turns.' : isRecovery ? 'Use the recovery key your host shared with you.' : 'Have an invite? Pull up a chair.'}</p>${form}${!isHostRecovery ? '<button class="text-button recovery-toggle" data-action="entry-host-recover">Recover host access</button>' : ''}</div>`;
+  return `<div class="entry-card"><div class="entry-tabs" role="tablist" aria-label="Join or host"><button class="entry-tab ${!hostTab ? 'active' : ''}" role="tab" aria-selected="${!hostTab}" data-action="entry-join">Join a party</button><button class="entry-tab ${hostTab ? 'active' : ''}" role="tab" aria-selected="${hostTab}" data-action="entry-create">Host a party</button></div>${errorBanner()}<h2>${isHostRecovery ? 'Your party is right here.' : isCreate ? 'Make room for a little fun.' : isRecovery ? 'Welcome back.' : 'Your people. Your party.'}</h2><p class="form-intro">${isHostRecovery ? 'Restore your host seat with your host code and party codeword.' : isCreate ? 'Set the scene. We’ll take care of the turns.' : isRecovery ? 'Use the recovery key your host shared with you.' : 'Have an invite? Pull up a chair.'}</p>${form}${!isHostRecovery ? '<button class="text-button recovery-toggle" data-action="entry-host-recover">Recover host access</button>' : ''}</div>`;
 }
 
 function renderWelcome() {
   return `${header()}<main id="main" class="welcome"><section class="hero"><div class="hero-copy"><p class="eyebrow">A LITTLE MYSTERY. A LITTLE MISCHIEF.</p><h1>Good gifts.<br>Even better<br><em>company.</em></h1><p class="hero-intro">Bring a gift. Steal a favorite. Make some memories—wherever everyone is.</p><div class="practice-options"><button class="btn btn-secondary" data-action="practice">${icon('play')} Take a practice round ${icon('arrow')}</button><button class="text-button" data-action="practice-chaos">Try a Chaos finish</button></div><p class="hero-feature">${icon('leaf')} Free to play · Made for your people</p><div class="hero-art" aria-hidden="true">${present()}${present()}${present()}<span class="sparkle">${icon('starburst')}</span><span class="sparkle">✦</span></div></div>${entryForm()}</section><section class="how-it-works" aria-label="How it works"><div class="how-step"><span class="step-number">01</span><div><h3>Bring something good.</h3><p>Add your gift before the party. We’ll keep it under wraps until its big moment.</p></div></div><div class="how-step"><span class="step-number">02</span><div><h3>Unwrap. Or make a steal.</h3><p>Take turns opening a mystery or claiming a gift that caught your eye.</p></div></div><div class="how-step"><span class="step-number">03</span><div><h3>Everyone leaves with a gift.</h3><p>We’ll show who sends what to whom. You bring the laughs.</p></div></div></section></main>${footer()}`;
 }
 
-function footer() { return '<footer class="site-footer"><span>A little friendly competition. A whole lot of holiday spirit.</span><span>Made for gathering, even from afar.</span></footer>'; }
+function footer() { return '<footer class="site-footer"><span>A little friendly competition. A whole lot of holiday spirit.</span><a href="#organizers">Manage host codes</a></footer>'; }
 
 function participantNote(player) {
   if (state.phase === 'lobby') return player.giftSubmitted ? `${icon('check')} Gift is ready` : 'Choosing a gift…';
@@ -287,6 +289,15 @@ function renderParty() {
 }
 
 function render() {
+  if (location.hash === '#organizers') {
+    if (!organizerManager) {
+      app.innerHTML = `${header()}<main id="main" class="organizer-page"><a class="text-button organizer-home" href="#">Back to party home</a><div id="organizer-manager"></div></main>${footer()}`;
+      organizerManager = createOrganizerManager({ root: document.querySelector('#organizer-manager'), apiBase: API_BASE, escape, toast });
+      organizerManager.mount();
+    }
+    document.title = 'Manage host codes — White Elephant';
+    return;
+  }
   const active = document.activeElement;
   const focus = active?.form?.dataset.form && active.name ? { form: active.form.dataset.form, name: active.name, start: active.selectionStart, end: active.selectionEnd } : null;
   const hostDetailsOpen = app.querySelector('.host-panel')?.open;
@@ -425,6 +436,8 @@ function showPracticeState() {
 
 async function route() {
   const generation = ++routeGeneration;
+  organizerManager?.unmount();
+  organizerManager = null;
   clearSelectedPhoto();
   photoView.clear();
   clearTimeout(pollTimer);
@@ -433,6 +446,7 @@ async function route() {
   hostRecoveryRequestId = null;
   drafts.hostRecovery.hostKey = '';
   drafts.hostRecovery.passphrase = '';
+  drafts.create.hostKey = '';
   state = null; session = null; roomId = null; practice = false; error = ''; busy = false; hostActing = false; connection = 'connected'; giftDraftRoom = null;
   if (location.hash === '#practice' || location.hash === '#practice-chaos') {
     practice = true; practiceMode = location.hash === '#practice-chaos' ? 'chaos' : 'classic'; roomId = practiceMode === 'chaos' ? 'practice-chaos' : 'practice';

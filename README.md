@@ -10,9 +10,17 @@ A small, original gift exchange for remote teams. Join a private room, bring a w
 
 Choose a classic or Chaos practice round to play a five-person example on your own. Each practice mode saves separately in your browser and does not create a shared room.
 
-For a real party, the organizer chooses **Host a party**, enters their private host access key, and chooses a separate party passphrase. Share the invitation URL and party passphrase with guests. The host access key must stay private. Guests need no account.
+For a real party, the organizer chooses **Host a party**, enters their private host code, and chooses a separate party passphrase. Share the invitation URL and party passphrase with guests. The host code must stay private. Guests need no account.
 
 Each participant submits a gift title and can add a description, shopping link, and a photo from their phone or computer (or a direct image URL). Preview, replace, or remove the photo before saving. The host starts when everyone has brought a gift. The website tracks turns, steals and gift ownership; shipping and video calls happen outside the app.
+
+## Master and organizer codes
+
+The site owner's existing host key (`HOST_KEY` on the server) is now the **master code**. Use **Manage host codes** in the footer to unlock the owner screen, give a new organizer code a recognizable name, and generate it. Copy the new code and share it privately with that organizer; it is not shown in the list later. Lock the screen when finished. The master code stays in memory only while that screen is unlocked and is never saved to browser storage.
+
+An organizer code can create multiple parties and recover its own parties with their codewords. It cannot generate other codes, manage the site, or recover another organizer's parties. The master code can still create parties and recover any party with its codeword, including parties created before organizer codes existed.
+
+Revoking a code blocks new parties and host recovery with that code. Existing host and guest sessions keep working, so revocation does not interrupt a live exchange. The owner can still recover those parties with the master code. Lost codes cannot be retrieved from the organizer list: revoke the lost code and generate a replacement for future parties; use master recovery for existing ones.
 
 ## Included
 

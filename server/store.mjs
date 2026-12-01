@@ -10,18 +10,54 @@ export class D1Store {
     return row ? JSON.parse(row.payload) : null;
   }
 
-  async createRoom(room) {
-    const result = await this.db.prepare(
-      'INSERT OR IGNORE INTO rooms (id, version, payload, expires_at, updated_at) VALUES (?, ?, ?, ?, ?)'
-    ).bind(room.id, room.version, JSON.stringify(room), room.expiresAt, room.createdAt).run();
+  async createRoom(room, organizerId = null) {
+    const values = [room.id, room.version, JSON.stringify(room), room.expiresAt, room.createdAt];
+    const sql = organizerId
+      ? 'INSERT OR IGNORE INTO rooms (id, version, payload, expires_at, updated_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM organizers WHERE id = ? AND revoked_at IS NULL)'
+      : 'INSERT OR IGNORE INTO rooms (id, version, payload, expires_at, updated_at) VALUES (?, ?, ?, ?, ?)';
+    if (organizerId) values.push(organizerId);
+    const result = await this.db.prepare(sql).bind(...values).run();
     return result.meta.changes === 1;
   }
 
-  async saveRoom(room, expectedVersion) {
-    const result = await this.db.prepare(
-      'UPDATE rooms SET version = ?, payload = ?, expires_at = ?, updated_at = ? WHERE id = ? AND version = ?'
-    ).bind(room.version, JSON.stringify(room), room.expiresAt, Date.now(), room.id, expectedVersion).run();
+  async saveRoom(room, expectedVersion, organizerId = null) {
+    const values = [room.version, JSON.stringify(room), room.expiresAt, Date.now(), room.id, expectedVersion];
+    let sql = 'UPDATE rooms SET version = ?, payload = ?, expires_at = ?, updated_at = ? WHERE id = ? AND version = ?';
+    if (organizerId) {
+      sql += " AND json_extract(payload, '$.organizerId') = ? AND EXISTS (SELECT 1 FROM organizers WHERE id = ? AND revoked_at IS NULL)";
+      values.push(organizerId, organizerId);
+    }
+    const result = await this.db.prepare(sql).bind(...values).run();
     return result.meta.changes === 1;
+  }
+
+  async getOrganizer(id) {
+    return this.db.prepare('SELECT id, label, code_hash AS codeHash, request_id AS requestId, created_at AS createdAt, revoked_at AS revokedAt FROM organizers WHERE id = ?').bind(id).first();
+  }
+
+  async getOrganizerByRequestId(requestId) {
+    return this.db.prepare('SELECT id, label, code_hash AS codeHash, request_id AS requestId, created_at AS createdAt, revoked_at AS revokedAt FROM organizers WHERE request_id = ?').bind(requestId).first();
+  }
+
+  async getOrganizerByCodeHash(hash) {
+    return this.db.prepare('SELECT id, label, code_hash AS codeHash, request_id AS requestId, created_at AS createdAt, revoked_at AS revokedAt FROM organizers WHERE code_hash = ?').bind(hash).first();
+  }
+
+  async listOrganizers() {
+    const result = await this.db.prepare('SELECT id, label, code_hash AS codeHash, request_id AS requestId, created_at AS createdAt, revoked_at AS revokedAt FROM organizers ORDER BY created_at DESC, id ASC LIMIT 1000').all();
+    return result.results;
+  }
+
+  async createOrganizer(organizer) {
+    // Unique request IDs make concurrent creation retries converge on one code.
+    // The count guard bounds the complete admin list, including revoked history.
+    const result = await this.db.prepare('INSERT OR IGNORE INTO organizers (id, label, code_hash, request_id, created_at, revoked_at) SELECT ?, ?, ?, ?, ?, NULL WHERE (SELECT COUNT(*) FROM organizers) < 1000')
+      .bind(organizer.id, organizer.label, organizer.codeHash, organizer.requestId, organizer.createdAt).run();
+    return result.meta.changes === 1;
+  }
+
+  async revokeOrganizer(id, now) {
+    return this.db.prepare('UPDATE organizers SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? RETURNING id, label, code_hash AS codeHash, request_id AS requestId, created_at AS createdAt, revoked_at AS revokedAt').bind(now, id).first();
   }
 
   async consumeLimit(key, windowMs, limit, now) {
@@ -46,20 +82,41 @@ export class MemoryStore {
   constructor() {
     this.rooms = new Map();
     this.limits = new Map();
+    this.organizers = new Map();
   }
 
   async getRoom(id) { return structuredClone(this.rooms.get(id) ?? null); }
 
-  async createRoom(room) {
+  async createRoom(room, organizerId = null) {
+    if (organizerId && (!this.organizers.has(organizerId) || this.organizers.get(organizerId).revokedAt !== null)) return false;
     if (this.rooms.has(room.id)) return false;
     this.rooms.set(room.id, structuredClone(room));
     return true;
   }
 
-  async saveRoom(room, expectedVersion) {
+  async saveRoom(room, expectedVersion, organizerId = null) {
+    if (organizerId && (!this.organizers.has(organizerId) || this.organizers.get(organizerId).revokedAt !== null || this.rooms.get(room.id)?.organizerId !== organizerId)) return false;
     if (this.rooms.get(room.id)?.version !== expectedVersion) return false;
     this.rooms.set(room.id, structuredClone(room));
     return true;
+  }
+
+  async getOrganizer(id) { return structuredClone(this.organizers.get(id) ?? null); }
+  async getOrganizerByRequestId(requestId) { return structuredClone([...this.organizers.values()].find(value => value.requestId === requestId) ?? null); }
+  async getOrganizerByCodeHash(hash) { return structuredClone([...this.organizers.values()].find(value => value.codeHash === hash) ?? null); }
+  async listOrganizers() { return structuredClone([...this.organizers.values()].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id)).slice(0, 1000)); }
+  async createOrganizer(organizer) {
+    if (this.organizers.size >= 1000 || this.organizers.has(organizer.id)
+      || [...this.organizers.values()].some(value => value.requestId === organizer.requestId || value.codeHash === organizer.codeHash)) return false;
+    this.organizers.set(organizer.id, structuredClone(organizer));
+    return true;
+  }
+  async revokeOrganizer(id, now) {
+    const organizer = this.organizers.get(id);
+    if (!organizer) return null;
+    const updated = { ...organizer, revokedAt: organizer.revokedAt ?? now };
+    this.organizers.set(id, updated);
+    return structuredClone(updated);
   }
 
   async consumeLimit(key, windowMs, limit, now) {

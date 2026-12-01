@@ -14,11 +14,13 @@ export class FileStore extends MemoryStore {
     const store = new FileStore(path);
     try {
       const saved = JSON.parse(await readFile(path, 'utf8'));
-      if (saved.schemaVersion !== 1 || !Array.isArray(saved.rooms) || !Array.isArray(saved.limits)) {
+      if (saved.schemaVersion !== 1 || !Array.isArray(saved.rooms) || !Array.isArray(saved.limits)
+        || (saved.organizers !== undefined && !Array.isArray(saved.organizers))) {
         throw new Error('Local database format is unsupported. Preserve the file before migrating it.');
       }
       store.rooms = new Map(saved.rooms);
       store.limits = new Map(saved.limits);
+      store.organizers = new Map(saved.organizers || []);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
@@ -31,10 +33,12 @@ export class FileStore extends MemoryStore {
       // maps preserves the previous committed state if the disk write fails.
       const previousRooms = new Map(this.rooms);
       const previousLimits = new Map(this.limits);
+      const previousOrganizers = new Map(this.organizers);
       try { return await operation(); }
       catch (error) {
         this.rooms = previousRooms;
         this.limits = previousLimits;
+        this.organizers = previousOrganizers;
         throw error;
       }
     });
@@ -45,23 +49,42 @@ export class FileStore extends MemoryStore {
   async flush() {
     await mkdir(dirname(this.path), { recursive: true });
     const temp = `${this.path}.tmp`;
-    await writeFile(temp, JSON.stringify({ schemaVersion: 1, rooms: [...this.rooms], limits: [...this.limits] }), { mode: 0o600 });
+    await writeFile(temp, JSON.stringify({ schemaVersion: 1, rooms: [...this.rooms], limits: [...this.limits], organizers: [...this.organizers] }), { mode: 0o600 });
     await rename(temp, this.path);
   }
 
   async getRoom(id) { await this.queue; return super.getRoom(id); }
 
-  async createRoom(room) {
+  async createRoom(room, organizerId = null) {
     return this.locked(async () => {
-      const result = await super.createRoom(room);
+      const result = await super.createRoom(room, organizerId);
       if (result) await this.flush();
       return result;
     });
   }
 
-  async saveRoom(room, expectedVersion) {
+  async saveRoom(room, expectedVersion, organizerId = null) {
     return this.locked(async () => {
-      const result = await super.saveRoom(room, expectedVersion);
+      const result = await super.saveRoom(room, expectedVersion, organizerId);
+      if (result) await this.flush();
+      return result;
+    });
+  }
+
+  async getOrganizer(id) { await this.queue; return super.getOrganizer(id); }
+  async getOrganizerByRequestId(id) { await this.queue; return super.getOrganizerByRequestId(id); }
+  async getOrganizerByCodeHash(hash) { await this.queue; return super.getOrganizerByCodeHash(hash); }
+  async listOrganizers() { await this.queue; return super.listOrganizers(); }
+  async createOrganizer(organizer) {
+    return this.locked(async () => {
+      const result = await super.createOrganizer(organizer);
+      if (result) await this.flush();
+      return result;
+    });
+  }
+  async revokeOrganizer(id, now) {
+    return this.locked(async () => {
+      const result = await super.revokeOrganizer(id, now);
       if (result) await this.flush();
       return result;
     });
