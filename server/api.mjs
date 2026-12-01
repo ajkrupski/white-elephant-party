@@ -1,5 +1,6 @@
 import { applyAction, createGame, getPublicState, GameError } from '../shared/game.mjs';
 import { createPresentation, presentationActive, presentationState } from '../public/timeline.mjs';
+import { PhotoError, readPhoto, validateGiftPhoto, canReadPhoto, prunePhotos, bestEffortPhotoDelete, sweepExpiredPhotos } from './photos.mjs';
 
 const DAY = 86_400_000;
 const BODY_LIMIT = 16_384;
@@ -165,12 +166,14 @@ async function route(request, { store, env, now, engineContext }) {
     };
     await store.purgeExpired(now);
     if (!await store.createRoom(room)) throw new ApiError('conflict', 'Please try creating the party again.', 409);
+    await sweepExpiredPhotos(env.BUCKET, now);
     return json({ roomId: id, token, playerId, state: publicState(room, playerId, now) }, 201);
   }
 
-  const match = /^\/api\/rooms\/([a-f0-9]{24})(?:\/(join|actions|export|recover-host))?$/.exec(pathname);
+  const match = /^\/api\/rooms\/([a-f0-9]{24})(?:\/(join|actions|export|recover-host|photos)(?:\/([a-f0-9]{64}))?)?$/.exec(pathname);
   if (!match) throw new ApiError('not_found', 'This endpoint does not exist.', 404);
-  const [, roomId, resource] = match;
+  const [, roomId, resource, photoId] = match;
+  if (photoId && resource !== 'photos') throw new ApiError('not_found', 'This endpoint does not exist.', 404);
 
   if (resource === 'recover-host' && request.method === 'POST') {
     // This route deliberately needs no existing browser session. Both organizer
@@ -253,6 +256,88 @@ async function route(request, { store, env, now, engineContext }) {
   if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
   const auth = await authenticate(request, room, store, ip, now);
 
+  if (resource === 'photos' && photoId && request.method === 'GET') {
+    const photo = room.photos?.[photoId];
+    if (!photo || !canReadPhoto(room, auth.playerId, photo)) throw new ApiError('photo_not_found', 'This photo is not available.', 404);
+    if (!env.BUCKET) throw new ApiError('photos_unavailable', 'Photo storage is not configured yet.', 503);
+    await limit(store, `photo-read:${roomId}:${auth.playerId}`, 60_000, 240, now);
+    const object = await env.BUCKET.get(photo.key);
+    if (!object?.body) throw new ApiError('photo_not_found', 'This photo is no longer available.', 404);
+    const extension = photo.mime === 'image/jpeg' ? 'jpg' : photo.mime === 'image/webp' ? 'webp' : 'png';
+    return new Response(object.body, { headers: {
+      'Content-Type': photo.mime,
+      'Content-Length': String(object.size ?? photo.size),
+      'Content-Disposition': `inline; filename="gift-photo.${extension}"`,
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    } });
+  }
+
+  if (resource === 'photos' && !photoId && request.method === 'POST') {
+    if (!env.BUCKET) throw new ApiError('photos_unavailable', 'Photo storage is not configured yet.', 503);
+    if (room.game.phase !== 'lobby') throw new ApiError('photos_locked', 'Gift photos can only be changed before the party starts.', 409);
+    await limit(store, `photo-upload:${roomId}:${auth.playerId}`, 60_000, 5, now);
+    await limit(store, `photo-upload-day:${roomId}:${auth.playerId}`, DAY, 25, now);
+    await limit(store, `photo-upload-room:${roomId}`, DAY, 200, now);
+    await limit(store, 'photo-upload-global', DAY, 1000, now);
+    // Authorization, phase, and rate checks intentionally precede body reading.
+    const image = await readPhoto(request);
+    const id = randomId(32);
+    const key = `rooms/${roomId}/${id}`;
+    const imageUrl = `${url.origin}/api/rooms/${roomId}/photos/${id}`;
+    const tokenHash = await digest(auth.token);
+    const assertCurrent = current => {
+      if (!current || current.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
+      if (!equalHash(current.auth.players[auth.playerId], tokenHash) || !current.game.players.some(player => player.id === auth.playerId)) {
+        throw new ApiError('unauthorized', 'Your player session changed. Reconnect before uploading a photo.', 401);
+      }
+      if (current.game.phase !== 'lobby') throw new ApiError('photos_locked', 'The party has started. Your new photo was not saved.', 409);
+    };
+    let current = await store.getRoom(roomId);
+    assertCurrent(current);
+    let wroteObject = false;
+    let attemptedCommit = false;
+    let committed = false;
+    try {
+      const object = await env.BUCKET.put(key, image.bytes, {
+        onlyIf: new Headers({ 'If-None-Match': '*' }),
+        httpMetadata: { contentType: image.mime, cacheControl: 'no-store, private' },
+        customMetadata: { roomId, ownerId: auth.playerId, expiresAt: String(current.expiresAt) },
+      });
+      if (!object) throw new ApiError('photo_conflict', 'Please try uploading this photo again.', 409);
+      wroteObject = true;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        assertCurrent(current);
+        const updated = structuredClone(current);
+        updated.photos ||= {};
+        updated.photos[id] = { id, key, url: imageUrl, ownerId: auth.playerId, mime: image.mime, size: image.size, width: image.width, height: image.height, createdAt: now };
+        // Keep the saved gift image and only one pending replacement per player.
+        const obsolete = prunePhotos(updated, { ownerId: auth.playerId, keepPendingId: id });
+        if (Object.keys(updated.photos).length > 100) throw new ApiError('photo_limit', 'This party has reached its photo limit.', 409);
+        updated.version++;
+        attemptedCommit = true;
+        if (await store.saveRoom(updated, current.version)) {
+          committed = true;
+          await bestEffortPhotoDelete(env.BUCKET, obsolete);
+          return json({ imageUrl, state: publicState(updated, auth.playerId, now) }, 201);
+        }
+        current = await store.getRoom(roomId);
+      }
+      throw new ApiError('version_conflict', 'The party changed while uploading. Please try again.', 409);
+    } catch (error) {
+      if (wroteObject && !committed) {
+        // An interrupted D1 response can leave the commit outcome uncertain.
+        // Never remove a blob that a successfully committed room references.
+        let safeToDelete = !attemptedCommit;
+        if (attemptedCommit) {
+          try { safeToDelete = !(await store.getRoom(roomId))?.photos?.[id]; }
+          catch { safeToDelete = false; }
+        }
+        if (safeToDelete) await bestEffortPhotoDelete(env.BUCKET, [key]);
+      }
+      throw error;
+    }
+  }
+
   if (!resource && request.method === 'GET') return json({ state: publicState(room, auth.playerId, now) });
 
   if (resource === 'export' && request.method === 'GET') {
@@ -295,6 +380,7 @@ async function route(request, { store, env, now, engineContext }) {
 
     const updated = structuredClone(room);
     let extra = {};
+    let obsoletePhotos = [];
     if (action.type === 'recover') {
       if (auth.playerId !== room.game.hostId) throw new ApiError('forbidden', 'Only the host can recover a player session.', 403);
       if (action.playerId === room.game.hostId || !Object.hasOwn(room.auth.players, action.playerId)) {
@@ -309,6 +395,12 @@ async function route(request, { store, env, now, engineContext }) {
           { 'Retry-After': String(Math.ceil((room.presentation.endsAt - now) / 1000)) });
       }
       updated.game = applyAction(room.game, auth.playerId, action, engineContext);
+      if (action.type === 'gift') {
+        const gift = updated.game.gifts.find(gift => gift.submittedBy === auth.playerId);
+        validateGiftPhoto(room, auth.playerId, gift.imageUrl);
+        obsoletePhotos = prunePhotos(updated, { ownerId: auth.playerId });
+      } else if (action.type === 'remove') obsoletePhotos = prunePhotos(updated, { ownerId: action.playerId });
+      else if (['start', 'end'].includes(action.type)) obsoletePhotos = prunePhotos(updated, { all: true });
       if (['open', 'steal'].includes(action.type)) {
         updated.presentation = createPresentation(getPublicState(room.game, auth.playerId), getPublicState(updated.game, auth.playerId), now, body.requestId);
       } else if (['undo', 'end'].includes(action.type)) updated.presentation = null;
@@ -328,6 +420,7 @@ async function route(request, { store, env, now, engineContext }) {
       }
       throw new ApiError('version_conflict', 'Someone else acted first. Refreshing the board—please try again.', 409);
     }
+    await bestEffortPhotoDelete(env.BUCKET, obsoletePhotos);
     return json({ state: publicState(updated, auth.playerId, now), ...extra });
   }
 
@@ -345,7 +438,7 @@ export async function handleApi(request, { store, env = {}, now = Date.now(), en
     if (request.method === 'OPTIONS') response = new Response(null, { status: 204 });
     else response = await route(request, { store, env, now, engineContext });
   } catch (error) {
-    if (error instanceof ApiError || error instanceof GameError) {
+    if (error instanceof ApiError || error instanceof GameError || error instanceof PhotoError) {
       response = json({ error: { code: error.code, message: error.message } }, error.status || 400, error.headers);
     } else {
       // Avoid logging request bodies, bearer tokens, game state, or gift contents.

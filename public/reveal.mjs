@@ -4,7 +4,7 @@ import { transferAnnouncement } from './transitions.mjs';
 // The server owns the schedule and the turn lock. Clients join the current
 // point on that timeline; receipt time never starts a fresh animation.
 export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, initials, now = Date.now,
-  onComplete, schedule = setTimeout, cancel = clearTimeout }) {
+  onComplete, imageMarkup, onPaint, schedule = setTimeout, cancel = clearTimeout }) {
   if (!root) {
     root = document.createElement('div');
     root.id = 'reveal-root';
@@ -15,6 +15,12 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
   let timer;
   let painted = '';
   let completedId = null;
+
+  function giftImage(gift) {
+    if (imageMarkup) return imageMarkup(gift.imageUrl, gift.title);
+    const image = safeUrl(gift.imageUrl);
+    return image ? `<img src="${escape(image)}" alt="" referrerpolicy="no-referrer">` : `<span class="gift-illustration">${giftEmoji(gift.title)}</span>`;
+  }
 
   function clear() {
     cancel(timer);
@@ -33,13 +39,12 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
 
   function opening(event, stage) {
     const gift = event.gift;
-    const image = safeUrl(gift.imageUrl);
     const confetti = Array.from({ length: 42 }, (_, i) => {
       const angle = (i * 137.5) * Math.PI / 180;
       const distance = 125 + (i % 7) * 22;
       return `<i style="--x:${Math.round(Math.cos(angle) * distance)}px;--y:${Math.round(Math.sin(angle) * distance - 75)}px;--spin:${(i % 2 ? 1 : -1) * (180 + i * 21)}deg;--delay:${i % 6 * 24}ms;--color:${['#edc769','#cb5949','#3e6657','#ed947d','#a6c1bc'][i % 5]}"></i>`;
     }).join('');
-    return `<div class="reveal-card"><p class="reveal-eyebrow">GIFT ${String(gift.number).padStart(2, '0')} · A LITTLE MOMENT OF MYSTERY</p><div class="reveal-stage" aria-hidden="true"><div class="reveal-glow"></div><div class="gift-art pattern${gift.pattern} reveal-package">${present()}</div><div class="reveal-gift">${image ? `<img src="${escape(image)}" alt="" referrerpolicy="no-referrer">` : `<span class="gift-illustration">${giftEmoji(gift.title)}</span>`}</div><div class="reveal-confetti">${confetti}</div></div><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true">${openingCaption(gift, stage)}</div></div>`;
+    return `<div class="reveal-card"><p class="reveal-eyebrow">GIFT ${String(gift.number).padStart(2, '0')} · A LITTLE MOMENT OF MYSTERY</p><div class="reveal-stage" aria-hidden="true"><div class="reveal-glow"></div><div class="gift-art pattern${gift.pattern} reveal-package">${present()}</div><div class="reveal-gift">${giftImage(gift)}</div><div class="reveal-confetti">${confetti}</div></div><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true">${openingCaption(gift, stage)}</div></div>`;
   }
 
   function openingCaption(gift, stage) {
@@ -50,9 +55,8 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
 
   function transfer(event, stage) {
     const rows = event.moves.map((move, index) => {
-      const image = safeUrl(move.gift.imageUrl);
       const offset = index && current.secondTransferAt ? current.secondTransferAt - current.startsAt : 0;
-      return `<div class="transfer-row transfer-step-${index + 1}" style="--transfer-offset:${offset}ms">${event.kind === 'swap' ? `<p class="transfer-step-label">${index + 1} OF 2 · ${index ? 'IN RETURN' : 'FIRST GIFT'}</p>` : ''}<h3>${escape(move.gift.title)}</h3><div class="transfer-path"><div class="transfer-person"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.fromName))}</span><small>From</small><strong>${escape(move.fromName)}</strong></div><div class="transfer-lane" aria-hidden="true"><span class="transfer-arrow">→</span><span class="transfer-parcel">${image ? `<img src="${escape(image)}" alt="" referrerpolicy="no-referrer">` : `<span class="gift-illustration">${giftEmoji(move.gift.title)}</span>`}</span></div><div class="transfer-person transfer-recipient"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.toName))}</span><small>To</small><strong>${escape(move.toName)}</strong></div></div></div>`;
+      return `<div class="transfer-row transfer-step-${index + 1}" style="--transfer-offset:${offset}ms">${event.kind === 'swap' ? `<p class="transfer-step-label">${index + 1} OF 2 · ${index ? 'IN RETURN' : 'FIRST GIFT'}</p>` : ''}<h3>${escape(move.gift.title)}</h3><div class="transfer-path"><div class="transfer-person"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.fromName))}</span><small>From</small><strong>${escape(move.fromName)}</strong></div><div class="transfer-lane" aria-hidden="true"><span class="transfer-arrow">→</span><span class="transfer-parcel">${giftImage(move.gift)}</span></div><div class="transfer-person transfer-recipient"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.toName))}</span><small>To</small><strong>${escape(move.toName)}</strong></div></div></div>`;
     }).join('');
     const ready = ['revealed', 'leaving'].includes(stage);
     return `<div class="reveal-card transfer-card"><p class="reveal-eyebrow">A LITTLE FRIENDLY MISCHIEF</p><h2>${event.kind === 'steal' ? 'Stolen!' : event.finalSwap ? 'The final swap!' : 'A Chaos swap!'}</h2>${rows}<div class="transfer-next ${ready ? 'is-ready' : ''}" role="status" aria-live="polite" aria-atomic="true">${transferCaption(event, stage)}</div></div>`;
@@ -113,6 +117,7 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
       }
       painted = key;
     }
+    onPaint?.();
     const next = [current.startsAt, current.secondTransferAt, current.revealsAt, current.endsAt - 250, current.endsAt].find(deadline => deadline > time);
     timer = schedule(refresh, Math.max(1, next - time));
   }

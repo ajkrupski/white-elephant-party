@@ -9,7 +9,7 @@ Build a public, original White Elephant app for a remote team. Public shell; roo
 - Root: package/build/deployment configuration, integration, browser verification, GitHub repository, documentation.
 
 ## Runtime
-Vanilla ES modules in the browser. Node 18+ local dev server. A bundled Cloudflare Worker exports `fetch(request, env, ctx)`. Production persistence uses D1 binding `DB`. Small complete room state saved with optimistic revision comparison in one atomic row update. Poll once per second while playing, every 3 seconds in lobby; refetch on focus/reconnect. The first release uses HTTP polling rather than WebSockets. No automatic link scraping or image uploads.
+Vanilla ES modules in the browser. Node 18+ local dev server. A bundled Cloudflare Worker exports `fetch(request, env, ctx)`. Production persistence uses D1 binding `DB` and private R2 binding `BUCKET`. Small complete room state saved with optimistic revision comparison in one atomic row update. Poll once per second while playing, every 3 seconds in lobby; refetch on focus/reconnect. The first release uses HTTP polling rather than WebSockets. No automatic link scraping.
 
 ## HTTP API (JSON, no sensitive values in URLs)
 - `GET /api/health` -> `{ok:true}`.
@@ -19,6 +19,8 @@ Vanilla ES modules in the browser. Node 18+ local dev server. A bundled Cloudfla
 - `GET /api/rooms/:id` with `Authorization: Bearer TOKEN` -> `{state}`.
 - `POST /api/rooms/:id/actions` with Bearer token body `{requestId,expectedVersion,type,...payload}` -> `{state}`. Actions: `gift` with `{title,description,url,imageUrl}`; `start`; `open` with `{giftId,asPlayerId?}`; `steal` with `{giftId,asPlayerId?}`; `pass` (final swap declined, `{asPlayerId?}`); `pause`; `resume`; `undo`; `recover` with `{playerId}` -> `{state,recoveryToken,playerId}` (host rotates guest token; never host); `remove` with `{playerId}` (lobby only, never host); `end` (host ends early with explicit UI confirmation). Normal host acting on behalf of the active player allowed, marked in history.
 - `GET /api/rooms/:id/export` authorized host only -> downloadable CSV. Results only after finished.
+- `POST /api/rooms/:id/photos` with Bearer token and raw JPEG/PNG/WebP body up to 1 MiB -> `{imageUrl,state}` (201). Lobby only; validates signatures and dimensions, rate limits uploads, then stores an immutable object and commits private metadata with a room revision check. The subsequent `gift` action attaches that URL only for its uploader. Each player may retain one attached and one pending photo; replacement, removal and start prune unused files.
+- `GET /api/rooms/:id/photos/:photoId` with Bearer token -> image bytes. Requires unexpired room membership, and either ownership of the upload or a revealed linked gift. Accepted openings allow preload during the shared lead-in. No tokens in URLs; no public bucket access. Client fetches into revocable blob URLs, never forwards credentials to external image hosts, and updates mounted animation images without restarting them. Reads use no-store. Room expiry revokes access immediately; a bounded opportunistic sweep deletes expired objects.
 - Errors `{error:{code,message}}` with appropriate 400/401/403/404/409/429. Version mismatch is 409, refetch state; preserve form text.
 - Set no-store for API responses. Production CORS allows configured `ALLOWED_ORIGINS` (comma separated), same origin, and localhost only in dev. CORS is not authorization.
 

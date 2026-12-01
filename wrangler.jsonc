@@ -11,6 +11,7 @@
       "migrations_dir": "migrations"
     }
   ],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "REPLACE_WITH_YOUR_R2_BUCKET_NAME" }],
   "vars": {
     "ALLOWED_ORIGINS": "https://ajkrupski.github.io",
     "ROOM_TTL_DAYS": "90"

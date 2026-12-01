@@ -12,7 +12,7 @@ Choose a classic or Chaos practice round to play a five-person example on your o
 
 For a real party, the organizer chooses **Host a party**, enters their private host access key, and chooses a separate party passphrase. Share the invitation URL and party passphrase with guests. The host access key must stay private. Guests need no account.
 
-Each participant submits a gift title and can add a description, shopping link, and direct image URL. The host starts when everyone has brought a gift. The website tracks turns, steals and gift ownership; shipping and video calls happen outside the app.
+Each participant submits a gift title and can add a description, shopping link, and a photo from their phone or computer (or a direct image URL). Preview, replace, or remove the photo before saving. The host starts when everyone has brought a gift. The website tracks turns, steals and gift ownership; shipping and video calls happen outside the app.
 
 ## Included
 
@@ -50,7 +50,7 @@ npm run dev
 
 Open the URL printed by the server, normally `http://127.0.0.1:4173`. The local-only host access key is `local-party-host`. To change it, set `HOST_KEY` in an ignored `.dev.vars` file. Never use that local default in production.
 
-Local rooms are saved to `.local/rooms.json`. This file contains private game data and is ignored by Git. Do not run multiple local server processes against the same file.
+Local rooms are saved to `.local/rooms.json` and photos to `.local/photos/`. These contain private game data and are ignored by Git. Do not run multiple local server processes against the same files.
 
 ```sh
 npm test
@@ -65,18 +65,18 @@ The browser sends commands to an authenticated HTTP API. The server owns the gam
 
 The first release polls automatically while a room is open. This is simpler to operate than persistent sockets, but frequent polling should be included in usage estimates if you move to an independent Cloudflare Free account. Local practice does not use the backend. The transport can later change to WebSockets without changing the game engine.
 
-Production uses Cloudflare D1 through Sites. Local development uses an atomic JSON file store. See [ARCHITECTURE.md](ARCHITECTURE.md) for the API contract and module boundaries.
+Production uses Cloudflare D1 for rooms and R2 for uploaded photos through Sites. Local development uses an atomic JSON file store and local photo files. See [ARCHITECTURE.md](ARCHITECTURE.md) for the API contract and module boundaries.
 
 ## Deploying updates
 
 The current GitHub Pages configuration serves `main:/docs`. After frontend or engine changes, run tests and `npm run build`, then commit the updated source and `docs/` files. GitHub republishes the frontend. The checks workflow also verifies that generated frontend output matches source.
 
-Backend changes require a separate Worker deployment. The existing Sites project is identified by `.openai/hosting.json`; publish through the Sites source and deployment workflow. The `DB` binding and checked-in Drizzle migrations provision persistent storage. Keep applied migrations immutable and append new migrations for schema changes.
+Backend changes require a separate Worker deployment. The existing Sites project is identified by `.openai/hosting.json`; publish through the Sites source and deployment workflow. The `DB` binding and checked-in Drizzle migrations provision persistent room storage; `BUCKET` provisions R2 photo storage. Keep applied migrations immutable and append new migrations for schema changes.
 
 To deploy independently to your own Cloudflare account:
 
 1. Create a D1 database and put its ID into `wrangler.jsonc`.
-2. Set `ALLOWED_ORIGINS` to your frontend's origin.
+2. Create a private R2 bucket, set its name in `wrangler.jsonc` under the `BUCKET` binding, and set `ALLOWED_ORIGINS` to your frontend's origin.
 3. Set `HOST_KEY` as a Worker secret using Cloudflare's dashboard or Wrangler.
 4. Apply the `migrations/` SQL with Wrangler D1 migrations.
 5. Build with `API_BASE=https://your-worker-origin` and deploy `dist/server/index.js`.
@@ -94,6 +94,8 @@ If the host loses their browser session or switches devices, choose **Recover ho
 
 The host's browser is not the game server. Closing it or losing internet never ends the room or disconnects guests. Guests can continue their own turns; a turn assigned to the absent host waits until they reconnect. Recovery does not unpause a deliberately paused game or extend the room's expiration. Repeated recovery attempts are rate limited, and network retries of the same recovery request return the same login while it remains current.
 
-The app stores display names, gift details and gameplay records. It does not collect shipping addresses or payment information. A party passphrase controls who can join; it does not verify employer identity. External gift images load from the URLs participants provide.
+The app stores display names, gift details, uploaded photos and gameplay records. It does not collect shipping addresses or payment information. A party passphrase controls who can join; it does not verify employer identity. External gift images load from the URLs participants provide.
+
+Photo uploads accept JPEG, PNG, WebP and GIF files up to 20 MiB. The browser makes a still JPEG, strips source metadata, and resizes it to at most 1600 pixels and 1 MiB before upload. HEIC works where the browser can decode it; otherwise the form explains how to use a JPEG. The saved photo appears in openings, steals and results. Uploaded photos require a current room session: only the uploader can preview an unopened gift, and other participants gain access when its opening is accepted. Photos expire with the room; unused replacements are removed after saving, and expired files are swept opportunistically when new rooms are created.
 
 The code and deployment configuration are kept in this repository so the app can be moved to another host. Service availability and free-tier limits depend on the hosting provider.

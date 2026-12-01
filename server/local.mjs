@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { webcrypto } from 'node:crypto';
 import { handleApi } from './api.mjs';
 import { FileStore } from './file-store.mjs';
+import { FileBucket } from './file-bucket.mjs';
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -22,6 +23,7 @@ env.HOST_KEY ||= 'local-party-host';
 const port = Number(process.env.PORT || 4173);
 const host = process.env.HOST || '127.0.0.1';
 const store = await FileStore.open(resolve(root, '.local', 'rooms.json'));
+env.BUCKET = new FileBucket(resolve(root, '.local', 'photos'));
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.json': 'application/json; charset=utf-8' };
 
 const server = createServer(async (incoming, outgoing) => {

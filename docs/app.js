@@ -1,6 +1,8 @@
 import { createGame, applyAction, getPublicState } from './game.mjs';
 import { createGiftReveal } from './reveal.mjs';
 import { createPresentation, presentationState, createServerClock } from './timeline.mjs';
+import { preparePhoto } from './photos.mjs';
+import { createPhotoView } from './photo-view.mjs';
 
 const app = document.querySelector('#app');
 const modalRoot = document.querySelector('#modal-root');
@@ -29,10 +31,17 @@ let recoverValue = '';
 let hostRecoveryRequestId = null;
 let drafts = { join: {}, create: { title: 'The team gift swap', maxSteals: '3', ending: 'classic' }, hostRecovery: {}, gift: {} };
 let giftDraftRoom = null;
+let selectedPhoto = null;
+let photoWorking = false;
+let photoSelection = 0;
+let photoError = '';
+const photoView = createPhotoView({ apiBase: API_BASE || location.origin,
+  getSession: () => ({ roomId, token: session?.token }), escape, giftEmoji });
 const serverClock = createServerClock();
-const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, present, initials, now: () => practice ? Date.now() : serverClock.now(), onComplete: finishGiftPresentation });
+const giftReveal = createGiftReveal({ root: document.querySelector('#reveal-root'), escape, safeUrl, giftEmoji, present, initials, imageMarkup: photoView.markup, onPaint: () => photoView.hydrate(document), now: () => practice ? Date.now() : serverClock.now(), onComplete: finishGiftPresentation });
 
 const paths = {
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="2"/><path d="m3 17 5-5 4 4 4-6 5 7"/>',
   starburst: '<path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
   gift: '<path d="M3 8h18v4H3zM5 12v9h14v-9M12 8v13"/><path d="M12 8H8a3 3 0 1 1 3-3l1 3Zm0 0h4a3 3 0 1 0-3-3l-1 3Z"/>',
@@ -141,8 +150,70 @@ function hostPanel() {
   return `<details class="panel host-panel" ${hostActing ? 'open' : ''}><summary>${icon('crown')} Host controls ${icon('down')}</summary><div class="host-controls">${isGame() ? `<button class="btn btn-secondary" data-action="${state.paused ? 'resume' : 'pause'}"${disabled(busy)}>${icon(state.paused ? 'play' : 'pause')}${state.paused ? 'Resume the party' : 'Pause the party'}</button>` : ''}<button class="btn btn-secondary" data-action="undo"${disabled(busy || !state.canUndo)}>${icon('undo')} Undo last move</button>${isGame() && !practice ? `<label class="checkbox-row"><input type="checkbox" data-control="hostActing" ${hostActing ? 'checked' : ''}> Make moves for the current player</label>` : ''}${isGame() ? `<button class="btn btn-danger" data-action="end"${disabled(busy)}>${icon('close')} End party early</button>` : ''}</div><p class="host-hint">${practice ? 'In practice, you control everyone’s turns.' : 'Use the key beside a guest’s name to help them reconnect.'}</p>${!practice ? '<button class="text-button recovery-toggle" data-action="host-recovery-help">Hosting from another browser?</button>' : ''}</details>`;
 }
 
+function photoField() {
+  const current = selectedPhoto || drafts.gift.imageUrl;
+  return `<div class="gift-photo-field"><span class="field-label">Gift photo <span class="muted">(optional)</span></span><label class="btn btn-secondary photo-picker">${icon('image')} ${current ? 'Choose a different photo' : 'Choose a photo'}<input type="file" name="photoFile" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,.heic,.heif" aria-label="Choose a gift photo"${disabled(busy || photoWorking)}></label><p class="photo-help">Choose from your photos or take a picture. We’ll resize it for the party. Up to 20 MB.</p><div role="status" aria-live="polite">${photoWorking ? '<p class="photo-help">Preparing your photo…</p>' : ''}${photoError ? `<p class="photo-error">${escape(photoError)}</p>` : ''}</div>${current ? `<div class="gift-photo-preview">${selectedPhoto ? `<img src="${escape(selectedPhoto.url)}" alt="Your selected gift photo">` : photoView.markup(drafts.gift.imageUrl, drafts.gift.title || 'Your gift photo')}</div><div class="photo-preview-actions"><span>${selectedPhoto ? 'Ready to save with your gift.' : 'Photo for your gift.'}</span><button type="button" class="text-button" data-action="remove-photo"${disabled(busy || photoWorking)}>Remove photo</button></div>` : ''}<details class="photo-link-option"${drafts.gift.imageUrl && !photoView.managed(drafts.gift.imageUrl) ? ' open' : ''}><summary>Or use a picture link</summary><label class="field"><span>Picture link</span><input name="imageUrl" type="url" maxlength="2000" placeholder="https://…/your-gift.jpg" value="${value('gift','imageUrl')}"${disabled(busy || photoWorking)}><small>A direct image link also works.</small></label></details></div>`;
+}
+
+function clearSelectedPhoto() {
+  photoSelection++;
+  if (selectedPhoto) URL.revokeObjectURL(selectedPhoto.url);
+  selectedPhoto = null;
+  photoWorking = false;
+  photoError = '';
+}
+
+async function selectPhoto(file) {
+  if (!file || busy || photoWorking || state?.phase !== 'lobby') return;
+  const generation = routeGeneration;
+  const selection = ++photoSelection;
+  photoWorking = true; photoError = ''; render();
+  try {
+    const blob = await preparePhoto(file);
+    if (generation !== routeGeneration || selection !== photoSelection || state?.phase !== 'lobby') return;
+    if (selectedPhoto) URL.revokeObjectURL(selectedPhoto.url);
+    selectedPhoto = { blob, url: URL.createObjectURL(blob) };
+  } catch (e) {
+    if (generation === routeGeneration && selection === photoSelection) photoError = e.message || 'This photo could not be opened. Try a JPG or PNG.';
+  } finally {
+    if (generation === routeGeneration && selection === photoSelection) { photoWorking = false; render(); }
+  }
+}
+
+async function submitGift(form) {
+  if (busy || photoWorking || state?.phase !== 'lobby') return;
+  const generation = routeGeneration;
+  const data = new FormData(form);
+  const values = Object.fromEntries(['title', 'description', 'url', 'imageUrl'].map(name => [name, data.get(name) || '']));
+  if (selectedPhoto) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    busy = true; error = ''; render();
+    try {
+      const response = await fetch(`${API_BASE}/api/rooms/${encodeURIComponent(roomId)}/photos`, {
+        method: 'POST', headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': selectedPhoto.blob.type },
+        body: selectedPhoto.blob, signal: controller.signal, credentials: 'omit', redirect: 'error',
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error?.message || 'The photo could not be uploaded. Please try again.');
+      if (generation !== routeGeneration) return;
+      if (result.state) acceptState(result.state);
+      values.imageUrl = result.imageUrl;
+      drafts.gift.imageUrl = result.imageUrl;
+      clearSelectedPhoto();
+    } catch (e) {
+      if (generation === routeGeneration) error = e.name === 'AbortError' ? 'The upload took too long. Your photo is still selected—please try again.' : e.message || 'The photo could not be uploaded. Please try again.';
+      return;
+    } finally {
+      clearTimeout(timer);
+      if (generation === routeGeneration) { busy = false; render(); schedulePoll(); }
+    }
+  }
+  if (generation === routeGeneration) await doAction('gift', values);
+}
+
 function giftFormPanel() {
-  return `<section class="panel gift-form-panel"><div class="panel-title"><h2>${state.myGift ? 'Your gift, under wraps.' : 'What’s in your wrapping?'}</h2><span class="badge badge-green">${icon('lock')} Only you</span></div><p class="panel-subtitle">A little description goes a long way. Keep the surprise here.</p><form id="gift-form" data-form="gift"><label class="field"><span>Gift name</span><input name="title" required maxlength="120" placeholder="The thing everyone will want to steal" value="${value('gift','title')}"></label><label class="field"><span>A little about it <span class="muted">(optional)</span></span><textarea name="description" maxlength="1000" rows="3" placeholder="What makes it special?">${value('gift','description')}</textarea></label><label class="field"><span>Gift link <span class="muted">(optional)</span></span><input name="url" type="url" maxlength="2000" placeholder="https://…" value="${value('gift','url')}"></label><label class="field"><span>Picture link <span class="muted">(optional)</span></span><input name="imageUrl" type="url" maxlength="2000" placeholder="https://…/your-gift.jpg" value="${value('gift','imageUrl')}"><small>A direct link to an image. You can leave this blank.</small></label><button class="btn btn-primary btn-full" type="submit"${disabled(busy || connection === 'offline')}>${icon('gift')}${busy ? 'Wrapping it up…' : state.myGift ? 'Save gift changes' : 'Wrap my gift'}</button></form><p class="gift-form-note">${icon('lock')} Hidden from everyone else until it’s opened.</p></section>`;
+  return `<section class="panel gift-form-panel"><div class="panel-title"><h2>${state.myGift ? 'Your gift, under wraps.' : 'What’s in your wrapping?'}</h2><span class="badge badge-green">${icon('lock')} Only you</span></div><p class="panel-subtitle">A little description goes a long way. Keep the surprise here.</p><form id="gift-form" data-form="gift"><label class="field"><span>Gift name</span><input name="title" required maxlength="120" placeholder="The thing everyone will want to steal" value="${value('gift','title')}"></label><label class="field"><span>A little about it <span class="muted">(optional)</span></span><textarea name="description" maxlength="1000" rows="3" placeholder="What makes it special?">${value('gift','description')}</textarea></label><label class="field"><span>Gift link <span class="muted">(optional)</span></span><input name="url" type="url" maxlength="2000" placeholder="https://…" value="${value('gift','url')}"></label>${photoField()}<button class="btn btn-primary btn-full" type="submit"${disabled(busy || photoWorking || connection === 'offline')}>${icon('gift')}${busy ? 'Wrapping it up…' : state.myGift ? 'Save gift changes' : 'Wrap my gift'}</button></form><p class="gift-form-note">${icon('lock')} Hidden from everyone else until it’s opened.</p></section>`;
 }
 
 function lobby() {
@@ -166,7 +237,6 @@ function giftCard(gift, index) {
   const opened = gift.opened;
   const canOpen = canAct() && state.phase === 'playing' && !opened;
   const canSteal = giftCanSteal(gift);
-  const image = safeUrl(gift.imageUrl);
   const url = safeUrl(gift.url);
   let status = !opened ? 'A surprise worth waiting for.' : gift.locked ? 'Safe from stealing' : gift.ownerId === state.myId ? 'This one is yours' : 'Waiting for your turn';
   if (state.paused) status = 'Party paused';
@@ -174,7 +244,7 @@ function giftCard(gift, index) {
   if (state.phase === 'final' && gift.ownerId === state.activePlayerId) status = 'The first player’s gift';
   if (state.phase === 'chaos' && gift.ownerId === state.activePlayerId) status = 'This gift will be swapped';
   if (state.phase === 'chaos' && gift.locked) status = 'Locked · this holder is finished';
-  return `<article class="gift-card ${(canOpen || canSteal) ? 'available' : ''}"><div class="gift-art pattern${index % 6}">${known ? image ? `<img src="${escape(image)}" alt="${escape(gift.title)}" loading="lazy" referrerpolicy="no-referrer">` : `<span class="gift-illustration" aria-hidden="true">${giftEmoji(gift.title)}</span>` : present()}<span class="gift-number">GIFT ${String(index + 1).padStart(2,'0')}</span>${gift.locked ? `<span class="gift-lock" title="This gift is locked">${icon('lock')}</span>` : ''}</div><div class="gift-info"><h3>${known ? escape(gift.title) : `A little mystery ${String(index + 1).padStart(2,'0')}`}</h3><p class="gift-owner">${icon(opened ? 'users' : 'gift')}${opened ? `With ${escape(playerName(gift.ownerId))}` : known ? 'Previously revealed · back in the pile' : 'Still under wraps'}</p>${known && gift.description ? `<p class="gift-description">${escape(gift.description)}</p>` : ''}${opened ? `<div class="gift-meta"><span>${gift.stealCount}/${state.rules.maxSteals} steals</span><span class="steal-dots" aria-hidden="true">${Array.from({length:state.rules.maxSteals},(_,i)=>`<i class="${i < gift.stealCount ? 'used' : ''}"></i>`).join('')}</span>${url ? `<a class="gift-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View gift ${icon('external')}</a>` : ''}</div>` : ''}${canOpen ? `<button class="btn btn-primary" data-action="open" data-id="${escape(gift.id)}">${icon('gift')} Unwrap this one</button>` : canSteal ? `<button class="btn btn-secondary" data-action="steal" data-id="${escape(gift.id)}">${icon('swap')} ${state.phase === 'final' || state.phase === 'chaos' ? 'Swap for this gift' : 'Make a steal'}</button>` : `<p class="gift-status">${escape(status)}</p>`}</div></article>`;
+  return `<article class="gift-card ${(canOpen || canSteal) ? 'available' : ''}"><div class="gift-art pattern${index % 6}">${known ? photoView.markup(gift.imageUrl, gift.title, { lazy: true }) : present()}<span class="gift-number">GIFT ${String(index + 1).padStart(2,'0')}</span>${gift.locked ? `<span class="gift-lock" title="This gift is locked">${icon('lock')}</span>` : ''}</div><div class="gift-info"><h3>${known ? escape(gift.title) : `A little mystery ${String(index + 1).padStart(2,'0')}`}</h3><p class="gift-owner">${icon(opened ? 'users' : 'gift')}${opened ? `With ${escape(playerName(gift.ownerId))}` : known ? 'Previously revealed · back in the pile' : 'Still under wraps'}</p>${known && gift.description ? `<p class="gift-description">${escape(gift.description)}</p>` : ''}${opened ? `<div class="gift-meta"><span>${gift.stealCount}/${state.rules.maxSteals} steals</span><span class="steal-dots" aria-hidden="true">${Array.from({length:state.rules.maxSteals},(_,i)=>`<i class="${i < gift.stealCount ? 'used' : ''}"></i>`).join('')}</span>${url ? `<a class="gift-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View gift ${icon('external')}</a>` : ''}</div>` : ''}${canOpen ? `<button class="btn btn-primary" data-action="open" data-id="${escape(gift.id)}">${icon('gift')} Unwrap this one</button>` : canSteal ? `<button class="btn btn-secondary" data-action="steal" data-id="${escape(gift.id)}">${icon('swap')} ${state.phase === 'final' || state.phase === 'chaos' ? 'Swap for this gift' : 'Make a steal'}</button>` : `<p class="gift-status">${escape(status)}</p>`}</div></article>`;
 }
 
 function giftEmoji(title = '') {
@@ -208,7 +278,7 @@ function board() {
 
 function results() {
   const list = state.results || [];
-  return `<section class="finished-banner"><p class="eyebrow">EVERY GIFT HAS A STORY.</p><h2>That’s a wrap.</h2><p>The stealing is over. The giving is just getting started. Here’s who sends a little happiness to whom.</p></section><div class="board-heading"><h2>The happy endings</h2><span class="badge badge-green">${list.filter(r=>r.winnerId).length} gifts exchanged</span></div><div class="results-list">${list.map(r=>`<article class="result-card ${r.winnerId === state.myId ? 'your-result' : ''}"><span class="result-icon">${safeUrl(r.imageUrl) ? `<img src="${escape(safeUrl(r.imageUrl))}" alt="" loading="lazy" referrerpolicy="no-referrer">` : giftEmoji(r.title)}</span><div class="result-content"><h3>${escape(r.title)}</h3><p><strong>${escape(r.giverName)}</strong> ${r.winnerId ? `sends to <strong>${escape(r.winnerName)}</strong>${r.winnerId === state.myId ? ' · That’s you!' : ''}` : 'keeps this unclaimed gift'}</p></div>${safeUrl(r.url) ? `<a class="icon-button" href="${escape(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer" aria-label="View ${escape(r.title)}">${icon('external')}</a>` : ''}</article>`).join('')}</div><div class="results-actions"><p>Arrange delivery privately with your gift’s recipient.</p>${state.isHost ? `<button class="btn btn-secondary" data-action="export">${icon('download')} Download results</button>` : ''}</div>`;
+  return `<section class="finished-banner"><p class="eyebrow">EVERY GIFT HAS A STORY.</p><h2>That’s a wrap.</h2><p>The stealing is over. The giving is just getting started. Here’s who sends a little happiness to whom.</p></section><div class="board-heading"><h2>The happy endings</h2><span class="badge badge-green">${list.filter(r=>r.winnerId).length} gifts exchanged</span></div><div class="results-list">${list.map(r=>`<article class="result-card ${r.winnerId === state.myId ? 'your-result' : ''}"><span class="result-icon">${photoView.markup(r.imageUrl, r.title, { lazy: true })}</span><div class="result-content"><h3>${escape(r.title)}</h3><p><strong>${escape(r.giverName)}</strong> ${r.winnerId ? `sends to <strong>${escape(r.winnerName)}</strong>${r.winnerId === state.myId ? ' · That’s you!' : ''}` : 'keeps this unclaimed gift'}</p></div>${safeUrl(r.url) ? `<a class="icon-button" href="${escape(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer" aria-label="View ${escape(r.title)}">${icon('external')}</a>` : ''}</article>`).join('')}</div><div class="results-actions"><p>Arrange delivery privately with your gift’s recipient.</p>${state.isHost ? `<button class="btn btn-secondary" data-action="export">${icon('download')} Download results</button>` : ''}</div>`;
 }
 
 function renderParty() {
@@ -227,6 +297,7 @@ function render() {
     if (field) { field.focus({preventScroll:true}); try { field.setSelectionRange(focus.start, focus.end); } catch {} }
   }
   document.title = state ? `${state.title} — White Elephant` : 'White Elephant — Good gifts. Great steals.';
+  photoView.hydrate(document);
 }
 
 async function finishGiftPresentation(event) {
@@ -251,11 +322,13 @@ function acceptState(next) {
   // A pre-deadline poll arriving late must not restore an already released hold.
   if (state?.id === next.id && state.version === next.version && !state.presentation && next.presentation) return false;
   if (giftDraftRoom !== next.id) {
+    clearSelectedPhoto();
     giftDraftRoom = next.id;
     drafts.gift = { title: next.myGift?.title || '', description: next.myGift?.description || '', url: next.myGift?.url || '', imageUrl: next.myGift?.imageUrl || '' };
   }
   giftReveal.update(state, next);
   state = next;
+  photoView.hydrate(document);
   // Upgrade older saved sessions with role metadata, without storing host secrets.
   if (!practice && session?.token && next.id === roomId && session.isHost !== next.isHost) {
     session = {...session, playerId:next.myId, isHost:next.isHost};
@@ -303,6 +376,7 @@ async function loadState({quiet = false} = {}) {
     if ([401,403,404].includes(e.status)) {
       const wasHost = !!(state?.isHost || session?.isHost);
       giftReveal.clear();
+      photoView.clear();
       state = null; session = null; connection = 'connected';
       error = e.status === 404 ? 'We couldn’t find that party. Check the invitation with your host.' : wasHost ? 'Your host session is no longer active. Restore your host access below; the party and guests are safe.' : 'This seat needs a new key. Ask your host for a recovery key to rejoin.';
       drafts.join.room = roomId;
@@ -351,6 +425,8 @@ function showPracticeState() {
 
 async function route() {
   const generation = ++routeGeneration;
+  clearSelectedPhoto();
+  photoView.clear();
   clearTimeout(pollTimer);
   giftReveal.clear();
   closeModal();
@@ -539,19 +615,23 @@ async function exportResults() {
 
 document.addEventListener('input',event=>{
   const field=event.target; const form=field.form?.dataset.form;
+  if (field.type === 'file') return;
+  if (form === 'gift' && field.name === 'imageUrl') clearSelectedPhoto();
   if(form && field.name) { drafts[form] ||= {};drafts[form][field.name]=field.type==='checkbox'?field.checked:field.value; }
   if(form==='hostRecovery') hostRecoveryRequestId=null;
 });
 document.addEventListener('change',event=>{
   const field=event.target;const form=field.form?.dataset.form;
+  if (form === 'gift' && field.type === 'file') { void selectPhoto(field.files?.[0]); return; }
   if(form && field.name) { drafts[form] ||= {};drafts[form][field.name]=field.type==='checkbox'?field.checked:field.value; }
   if(form==='hostRecovery') hostRecoveryRequestId=null;
   if(field.dataset.control==='hostActing'){hostActing=field.checked;render();}
+  if(form==='gift' && field.name==='imageUrl')render();
 });
 document.addEventListener('submit',async event=>{
   const form=event.target;if(!form.matches('form[data-form]'))return;
   event.preventDefault();
-  if(form.dataset.form==='gift') {const values=Object.fromEntries(new FormData(form));await doAction('gift',values);}
+  if(form.dataset.form==='gift') await submitGift(form);
   else await submitEntry(form);
 });
 document.addEventListener('click',async event=>{
@@ -571,6 +651,7 @@ document.addEventListener('click',async event=>{
     entryMode=action.slice(6);error='';render();return;
   }
   if(action==='dismiss-error'){error='';render();return;}
+  if(action==='remove-photo'){if(busy || photoWorking)return;clearSelectedPhoto();drafts.gift.imageUrl='';render();return;}
   if(action==='rules'){rulesModal();return;}
   if(action==='host-recovery-help'){
     showModal('Your host seat can move with you.',`<p>On another browser, open the home screen and choose <strong>Recover host access</strong>. Enter this party code, your private host access key, and the party codeword.</p><code class="recovery-code">${escape(roomId)}</code><p>Your game and guests stay in place. Recovering signs out your previous host browser, so only recover when you want to move your host seat.</p>`,`<button class="btn btn-primary" data-action="close-modal">Got it</button>`);
