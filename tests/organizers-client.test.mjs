@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { createOrganizerManager } from '../public/organizers.mjs';
 
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
+
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function setup(t, fetcher) {
-  const previous = { document: globalThis.document, fetch: globalThis.fetch, crypto: globalThis.crypto };
+  const previous = { document: globalThis.document, fetch: globalThis.fetch };
   globalThis.document = { activeElement: null };
   globalThis.fetch = fetcher;
-  globalThis.crypto = webcrypto;
   t.after(() => Object.assign(globalThis, previous));
   const listeners = new Map();
   const root = {
