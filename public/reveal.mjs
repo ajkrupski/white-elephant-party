@@ -56,7 +56,11 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
   function transfer(event, stage) {
     const rows = event.moves.map((move, index) => {
       const offset = index && current.secondTransferAt ? current.secondTransferAt - current.startsAt : 0;
-      return `<div class="transfer-row transfer-step-${index + 1}" style="--transfer-offset:${offset}ms">${event.kind === 'swap' ? `<p class="transfer-step-label">${index + 1} OF 2 · ${index ? 'IN RETURN' : 'FIRST GIFT'}</p>` : ''}<h3>${escape(move.gift.title)}</h3><div class="transfer-path"><div class="transfer-person"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.fromName))}</span><small>From</small><strong>${escape(move.fromName)}</strong></div><div class="transfer-lane" aria-hidden="true"><span class="transfer-arrow">→</span><span class="transfer-parcel">${giftImage(move.gift)}</span></div><div class="transfer-person transfer-recipient"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.toName))}</span><small>To</small><strong>${escape(move.toName)}</strong></div></div></div>`;
+      // Keep each participant on the same side for both halves of a swap.
+      const returning = event.kind === 'swap' && index === 1;
+      const sender = `<div class="transfer-person"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.fromName))}</span><small>From</small><strong>${escape(move.fromName)}</strong></div>`;
+      const recipient = `<div class="transfer-person transfer-recipient"><span class="transfer-avatar" aria-hidden="true">${escape(initials(move.toName))}</span><small>To</small><strong>${escape(move.toName)}</strong></div>`;
+      return `<div class="transfer-row transfer-step-${index + 1}${returning ? ' transfer-return' : ''}" style="--transfer-offset:${offset}ms">${event.kind === 'swap' ? `<p class="transfer-step-label">${index + 1} OF 2 · ${index ? 'IN RETURN' : 'FIRST GIFT'}</p>` : ''}<h3>${escape(move.gift.title)}</h3><div class="transfer-path">${returning ? recipient : sender}<div class="transfer-lane" aria-hidden="true"><span class="transfer-arrow">${returning ? '←' : '→'}</span><span class="transfer-parcel">${giftImage(move.gift)}</span></div>${returning ? sender : recipient}</div></div>`;
     }).join('');
     const ready = ['revealed', 'leaving'].includes(stage);
     return `<div class="reveal-card transfer-card"><p class="reveal-eyebrow">A LITTLE FRIENDLY MISCHIEF</p><h2>${event.kind === 'steal' ? 'Stolen!' : event.finalSwap ? 'The final swap!' : 'A Chaos swap!'}</h2>${rows}<div class="transfer-next ${ready ? 'is-ready' : ''}" role="status" aria-live="polite" aria-atomic="true">${transferCaption(event, stage)}</div></div>`;
@@ -67,7 +71,8 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
     if (!['revealed', 'leaving'].includes(stage)) {
       const second = stage === 'returning';
       const move = event.moves[second ? 1 : 0];
-      return `<strong>${event.kind === 'swap' ? second ? '2 of 2 · In return' : '1 of 2 · First gift' : 'Changing hands…'}</strong><p>${escape(move.fromName)} → ${escape(move.toName)} · ${escape(move.gift.title)}</p>`;
+      const path = second ? `${escape(move.toName)} ← ${escape(move.fromName)}` : `${escape(move.fromName)} → ${escape(move.toName)}`;
+      return `<strong>${event.kind === 'swap' ? second ? '2 of 2 · In return' : '1 of 2 · First gift' : 'Changing hands…'}</strong><p>${path} · ${escape(move.gift.title)}</p>`;
     }
     const heading = event.finished ? 'That’s a wrap.' : `${event.nextIsYou ? 'You’re' : `${event.nextPlayerName}, you’re`} up${event.kind === 'steal' ? ' again' : ' next'}.`;
     const hint = event.finished ? 'Everyone’s final gift is ready in the results.' : event.kind === 'steal'

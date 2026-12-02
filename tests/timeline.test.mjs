@@ -118,7 +118,7 @@ test('swap transfers run in order without remounting or restarting the first ani
   c.advance(4800);
   assert.match(c.root.innerHTML, /is-returning/);
   assert.match(c.root.innerHTML, /<strong>2 of 2 · In return/);
-  assert.match(c.root.innerHTML, /Sam → Riley · Blanket/);
+  assert.match(c.root.innerHTML, /Riley ← Sam · Blanket/);
   assert.match(c.root.innerHTML, /--elapsed:0ms/, 'The first animation must not seek or restart at the second step.');
   c.reveal.update(board, board);
   c.advance(6200);
@@ -152,7 +152,7 @@ test('reduced motion describes each swap transfer on the shared schedule', () =>
   assert.match(c.root.innerHTML, /Riley → Sam · Coffee/);
   c.advance(4800);
   assert.match(c.root.innerHTML, /2 of 2 · In return/);
-  assert.match(c.root.innerHTML, /Sam → Riley · Blanket/);
+  assert.match(c.root.innerHTML, /Riley ← Sam · Blanket/);
   c.advance(7999);
   assert.equal(c.reveal.active, true);
   c.advance(8000);

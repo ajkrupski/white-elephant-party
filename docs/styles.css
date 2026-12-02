@@ -66,6 +66,7 @@
 .transfer-lane{height:52px;position:relative;margin-top:0}
 .transfer-arrow{position:absolute;inset:0;display:grid;place-items:center;font-size:34px;color:#bdc9b8}
 .transfer-parcel{position:absolute;left:0;top:1px;width:48px;height:48px;display:grid;place-items:center;background:var(--paper);border-radius:10px;box-shadow:0 4px 12px #173e3415;animation:gift-transfer 1s .15s cubic-bezier(.3,.1,.25,1) both}
+.transfer-return .transfer-parcel{left:100%;transform:translateX(-100%);animation-name:gift-transfer-return}
 .transfer-parcel .gift-illustration{font-size:30px;line-height:1}
 .transfer-parcel img{width:100%;height:100%;object-fit:contain;border-radius:10px}
 .transfer-next{background:var(--green-light);border-radius:12px;margin-top:22px;padding:15px 13px;color:var(--green);min-height:76px;display:flex;flex-direction:column;justify-content:center;gap:5px}
@@ -75,6 +76,7 @@
 .turn-banner.stolen:not(.paused){box-shadow:inset 4px 0 var(--coral);animation:turn-handoff .8s ease-out both}
 .turn-banner.stolen .turn-label{color:#f0c5a9}
 @keyframes gift-transfer{0%{left:0;transform:translateX(0) rotate(-9deg)}50%{transform:translateX(-50%) translateY(-13px) rotate(4deg)}100%{left:100%;transform:translateX(-100%) rotate(0)}}
+@keyframes gift-transfer-return{0%{left:100%;transform:translateX(-100%) rotate(9deg)}50%{transform:translateX(-50%) translateY(-13px) rotate(-4deg)}100%{left:0;transform:translateX(0) rotate(0)}}
 @keyframes receive-gift{50%{box-shadow:0 0 0 8px #e7eee580;transform:scale(1.08)}}
 @keyframes turn-handoff{from{box-shadow:inset 4px 0 var(--coral),0 0 0 5px #ed947d55}to{box-shadow:inset 4px 0 var(--coral),0 0 0 0 #ed947d00}}
 @media(max-width:400px){.transfer-card{padding:22px 16px}.transfer-card>h2{font-size:30px}.transfer-row h3{font-size:19px}.transfer-person strong{font-size:12px}.transfer-next strong{font-size:20px}}
