@@ -41,6 +41,7 @@ The service atomically saves an opening or steal with `room.presentation`: a uni
 - `applyAction(game, actorId, action, context = {})` returns a NEW game, throws `GameError` with `.code`, `.status`. Actor is server-authenticated. Context can supply `shuffle` for deterministic tests; default random shuffle at start.
 - `getPublicState(game, viewerId)` returns the shape below. Must not leak other unopened gifts' details, submitters, descriptions, links, or images, including history/undo.
 - `GameError` export.
+- `WRAPPING_OPTIONS` lists allowed paper colors, patterns, bow styles, and bow colors. `resolveWrapping(value,index)` safely resolves a complete style for rendering old or current gifts. Gift submissions may include a complete `wrapping:{paperColor,pattern,bowStyle,bowColor}` from those enums; malformed styles are rejected, and omission preserves an existing selection. Wrapping is public decoration, while gift contents and submitter identity retain their existing visibility rules.
 
 Engine stores game fields and `history` (human-readable event objects `{id,text,at}`; avoid unrevealed secrets), plus bounded internal undo snapshots if convenient. Service adds `version` to returned public state; version starts at 0 and increments on every mutation. Backend handles join by engine action `join` with `{playerId,name}` from trusted server. Engine need not handle token recovery; backend appends generic event/version if desired.
 
@@ -51,8 +52,8 @@ Public state:
  hostId,myId,isHost,version,
  rules:{maxSteals:3,finalSwap:true,finishMode:'classic'},
  players:[{id,name,giftSubmitted,heldGiftId:null,turnNumber:null}],
- gifts:[{id,opened,ownerId:null,stealCount:0,locked:false,title:null,description:null,url:null,imageUrl:null,submittedBy:null}],
- myGift:null|{id,title,description,url,imageUrl},
+ gifts:[{id,opened,ownerId:null,stealCount:0,locked:false,title:null,description:null,url:null,imageUrl:null,submittedBy:null,wrapping}],
+ myGift:null|{id,title,description,url,imageUrl,wrapping},
  turnOrder:[],activePlayerId:null,blockedGiftId:null,
  history:[{id,text,at}],
  canUndo:false,

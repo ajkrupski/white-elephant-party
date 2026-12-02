@@ -64,7 +64,7 @@ function presentationRoot() {
   };
 }
 
-function client({ reduced = false } = {}) {
+function client({ reduced = false, present = () => '<span>Wrapped</span>' } = {}) {
   let time = 1000, id = 0;
   const timers = new Map();
   const root = presentationRoot();
@@ -73,7 +73,7 @@ function client({ reduced = false } = {}) {
   globalThis.document = { hidden: false };
   const completed = [];
   const reveal = createGiftReveal({ root, escape: String, safeUrl: value => value, giftEmoji: () => '🎁',
-    present: () => '<span>Wrapped</span>', initials: name => name[0], now: () => time,
+    present, initials: name => name[0], now: () => time,
     schedule(fn, ms) { timers.set(++id, { fn, at: time + ms }); return id; }, cancel(id) { timers.delete(id); },
     onComplete: event => completed.push(event),
   });
@@ -101,6 +101,25 @@ const pendingSwap = () => ({ id: 'room', version: 8, myId: 'sam', presentation: 
     { gift: { id: 'blanket', title: 'Blanket' }, fromName: 'Sam', toName: 'Riley' },
   ] },
 } });
+
+test('opening uses the selected wrapping throughout the lead-in and reveal, including a late viewer', () => {
+  const board = pending();
+  const wrapping = { paperColor: 'sky', pattern: 'stripes', bowStyle: 'ribbon', bowColor: 'navy' };
+  board.presentation.event.gift.wrapping = wrapping;
+  const calls = [];
+  const present = (style, index) => { calls.push({ style, index }); return '<span>Selected wrapping</span>'; };
+  const first = client({ present });
+  first.reveal.update(null, board);
+  first.advance(3000);
+  first.advance(3950);
+  assert.equal(first.root.mounts, 1);
+  const late = client({ present });
+  late.advance(3500);
+  late.reveal.update(null, board);
+  assert.deepEqual(calls, [{ style: wrapping, index: 1 }, { style: wrapping, index: 1 }]);
+  first.advance(6000); late.advance(6000);
+  assert.equal(first.completed.length, 1); assert.equal(late.completed.length, 1);
+});
 
 test('swap transfers run in order without remounting or restarting the first animation', () => {
   const c = client();

@@ -14,6 +14,8 @@ For a real party, the organizer chooses **Host a party**, enters their private h
 
 Each participant submits a gift title and can add a description, shopping link, and a photo from their phone or computer (or a direct image URL). Preview, replace, or remove the photo before saving. The host starts when everyone has brought a gift. The website tracks turns, steals and gift ownership; shipping and video calls happen outside the app.
 
+Players can also choose their wrapping paper color and pattern, bow style, and bow color, with a live preview and a **Surprise me** option. Wrapping saves with the gift and can be changed until the party starts. Everyone sees the chosen wrapping on the gift table and during its opening; the contents, photo, and giver remain concealed as before.
+
 ## Master and organizer codes
 
 The site owner's existing host key (`HOST_KEY` on the server) is now the **master code**. Use **Manage host codes** in the footer to unlock the owner screen, give a new organizer code a recognizable name, and generate it. Copy the new code and share it privately with that organizer; it is not shown in the list later. Lock the screen when finished. The master code stays in memory only while that screen is unlocked and is never saved to browser storage.

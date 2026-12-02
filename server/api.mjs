@@ -7,7 +7,7 @@ const BODY_LIMIT = 16_384;
 const PBKDF2_ITERATIONS = 100_000;
 const encoder = new TextEncoder();
 const actionFields = {
-  gift: ['title', 'description', 'url', 'imageUrl'],
+  gift: ['title', 'description', 'url', 'imageUrl', 'wrapping'],
   start: [], open: ['giftId', 'asPlayerId'], steal: ['giftId', 'asPlayerId'],
   pass: ['asPlayerId'], pause: [], resume: [], undo: [], recover: ['playerId'],
   remove: ['playerId'], end: [],

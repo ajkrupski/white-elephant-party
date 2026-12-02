@@ -44,7 +44,7 @@ export function createGiftReveal({ root, escape, safeUrl, giftEmoji, present, in
       const distance = 125 + (i % 7) * 22;
       return `<i style="--x:${Math.round(Math.cos(angle) * distance)}px;--y:${Math.round(Math.sin(angle) * distance - 75)}px;--spin:${(i % 2 ? 1 : -1) * (180 + i * 21)}deg;--delay:${i % 6 * 24}ms;--color:${['#edc769','#cb5949','#3e6657','#ed947d','#a6c1bc'][i % 5]}"></i>`;
     }).join('');
-    return `<div class="reveal-card"><p class="reveal-eyebrow">GIFT ${String(gift.number).padStart(2, '0')} · A LITTLE MOMENT OF MYSTERY</p><div class="reveal-stage" aria-hidden="true"><div class="reveal-glow"></div><div class="gift-art pattern${gift.pattern} reveal-package">${present()}</div><div class="reveal-gift">${giftImage(gift)}</div><div class="reveal-confetti">${confetti}</div></div><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true">${openingCaption(gift, stage)}</div></div>`;
+    return `<div class="reveal-card"><p class="reveal-eyebrow">GIFT ${String(gift.number).padStart(2, '0')} · A LITTLE MOMENT OF MYSTERY</p><div class="reveal-stage" aria-hidden="true"><div class="reveal-glow"></div><div class="gift-art pattern${gift.pattern} reveal-package">${present(gift.wrapping, gift.pattern)}</div><div class="reveal-gift">${giftImage(gift)}</div><div class="reveal-confetti">${confetti}</div></div><div class="reveal-caption" role="status" aria-live="polite" aria-atomic="true">${openingCaption(gift, stage)}</div></div>`;
   }
 
   function openingCaption(gift, stage) {

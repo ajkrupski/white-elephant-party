@@ -14,6 +14,35 @@ const MAX_HISTORY = 120;
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const fail = (code, message, status = 400) => { throw new GameError(code, message, status); };
 
+export const WRAPPING_OPTIONS = Object.freeze({
+  paperColor: Object.freeze(['sage', 'coral', 'gold', 'lavender', 'sky', 'cream']),
+  pattern: Object.freeze(['dots', 'stripes', 'stars', 'plain']),
+  bowStyle: Object.freeze(['classic', 'rosette', 'ribbon']),
+  bowColor: Object.freeze(['evergreen', 'cranberry', 'gold', 'navy', 'plum', 'ivory']),
+});
+const WRAPPING_KEYS = Object.keys(WRAPPING_OPTIONS);
+
+/** Display only approved style IDs, including when reading a legacy gift. */
+export function resolveWrapping(value, index = 0) {
+  const position = Number.isSafeInteger(index) && index >= 0 ? index : 0;
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return Object.fromEntries(WRAPPING_KEYS.map((key) => {
+    const options = WRAPPING_OPTIONS[key];
+    const selected = Object.hasOwn(source, key) ? source[key] : undefined;
+    return [key, options.includes(selected) ? selected : options[position % options.length]];
+  }));
+}
+
+function submittedWrapping(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))
+    || Reflect.ownKeys(value).length !== WRAPPING_KEYS.length
+    || WRAPPING_KEYS.some((key) => !Object.hasOwn(value, key) || !WRAPPING_OPTIONS[key].includes(value[key]))) {
+    fail('INVALID_WRAPPING', 'Choose a wrapping paper color, pattern, bow style, and bow color from the available options.');
+  }
+  return resolveWrapping(value);
+}
+
 function text(value, label, maximum, { optional = false, multiline = false } = {}) {
   if (optional && (value === undefined || value === null || value === '')) return '';
   if (typeof value !== 'string') fail('INVALID_INPUT', label + ' must be text.');
@@ -245,6 +274,8 @@ export function applyAction(original, actorId, action, context = {}) {
   if (!getPlayer(original, actorId)) fail('NOT_A_MEMBER', 'Join this party before taking an action.', 403);
   const game = copy(original);
   const actor = getPlayer(game, actorId);
+  // Persist legacy defaults before removals can change a gift's display index.
+  for (const [index, gift] of game.gifts.entries()) gift.wrapping = resolveWrapping(gift.wrapping, index);
 
   switch (action.type) {
     case 'join': {
@@ -282,6 +313,9 @@ export function applyAction(original, actorId, action, context = {}) {
         imageUrl: safeUrl(action.imageUrl, 'Image link'),
       };
       const existing = game.gifts.find((gift) => gift.submittedBy === actorId);
+      details.wrapping = Object.hasOwn(action, 'wrapping')
+        ? submittedWrapping(action.wrapping)
+        : existing?.wrapping || resolveWrapping(undefined, game.gifts.length);
       if (existing) {
         Object.assign(existing, details);
       } else {
@@ -430,7 +464,10 @@ export function getPublicState(game, viewerId) {
   if (!getPlayer(game, viewerId)) fail('NOT_A_MEMBER', 'Join this party to view the board.', 403);
   const visibleIds = new Set(game.revealedIds || []);
   const own = game.gifts.find((gift) => gift.submittedBy === viewerId);
-  const giftDetails = (gift) => ({ id: gift.id, title: gift.title, description: gift.description, url: gift.url, imageUrl: gift.imageUrl });
+  const giftDetails = (gift) => ({
+    id: gift.id, title: gift.title, description: gift.description, url: gift.url, imageUrl: gift.imageUrl,
+    wrapping: resolveWrapping(gift.wrapping, game.gifts.indexOf(gift)),
+  });
   const players = game.players.map((player) => {
     const position = game.turnOrder.indexOf(player.id);
     return {
@@ -452,7 +489,7 @@ export function getPublicState(game, viewerId) {
     version: game.version || 0,
     rules: { ...game.rules, finishMode: game.rules.finishMode || 'classic' },
     players,
-    gifts: game.gifts.map((gift) => {
+    gifts: game.gifts.map((gift, index) => {
       const visible = gift.opened || visibleIds.has(gift.id) || game.phase === 'finished';
       return {
         id: gift.id,
@@ -461,6 +498,7 @@ export function getPublicState(game, viewerId) {
         ownerId: gift.ownerId,
         stealCount: gift.stealCount,
         locked: isLocked(game, gift),
+        wrapping: resolveWrapping(gift.wrapping, index),
         title: visible ? gift.title : null,
         description: visible ? gift.description : null,
         url: visible ? gift.url : null,

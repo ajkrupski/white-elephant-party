@@ -1,4 +1,4 @@
-import { createGame, applyAction, getPublicState } from './game.mjs';
+import { createGame, applyAction, getPublicState, WRAPPING_OPTIONS, resolveWrapping } from './game.mjs';
 import { createGiftReveal } from './reveal.mjs';
 import { createPresentation, presentationState, createServerClock } from './timeline.mjs';
 import { preparePhoto } from './photos.mjs';
@@ -78,7 +78,12 @@ function safeUrl(value) {
 function initials(name) { return String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(p => Array.from(p)[0]).join('').toUpperCase(); }
 function playerName(id) { return state?.players.find(p => p.id === id)?.name || 'Someone'; }
 function giftName(id) { return state?.gifts.find(g => g.id === id)?.title || 'A mystery gift'; }
-function present() { return '<div class="present" aria-hidden="true"><span class="bow"></span></div>'; }
+function present(wrapping, index = 0) {
+  // The landing page keeps its original little stack of presents.
+  if (arguments.length === 0) return '<div class="present" aria-hidden="true"><span class="bow"></span></div>';
+  const style = resolveWrapping(wrapping, index);
+  return `<div class="present custom-wrapped paper-${style.paperColor} print-${style.pattern} bow-${style.bowStyle} ribbon-${style.bowColor}" aria-hidden="true"><span class="bow"></span></div>`;
+}
 function elephant() { return '<svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true"><path d="M10 29c0-12 9-21 23-21 14 0 23 9 23 22v16c0 10-12 13-18 6l6-6c2 3 5 2 5-2v-9h-7v23H31V43H21v15H10V29Z"/><path d="M28 17c-9 0-13 8-10 15 2 6 7 10 13 9V17h-3Z" fill="var(--paper)" opacity=".45"/><circle cx="43" cy="25" r="2.2" fill="var(--paper)"/></svg>'; }
 function value(form, field, fallback = '') { return escape(drafts[form]?.[field] ?? fallback); }
 function disabled(condition) { return condition ? ' disabled' : ''; }
@@ -187,6 +192,7 @@ async function submitGift(form) {
   const generation = routeGeneration;
   const data = new FormData(form);
   const values = Object.fromEntries(['title', 'description', 'url', 'imageUrl'].map(name => [name, data.get(name) || '']));
+  values.wrapping = resolveWrapping(Object.fromEntries(Object.keys(WRAPPING_OPTIONS).map(key => [key, data.get(`wrapping-${key}`)])));
   if (selectedPhoto) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 60000);
@@ -214,8 +220,40 @@ async function submitGift(form) {
   if (generation === routeGeneration) await doAction('gift', values);
 }
 
+function wrappingLabel(id) {
+  if (id === 'classic') return 'Classic loops';
+  if (id === 'ribbon') return 'Flat ribbon';
+  return id[0].toUpperCase() + id.slice(1);
+}
+
+function wrappingDescription(style) {
+  return `${wrappingLabel(style.paperColor)} paper, ${style.pattern}, ${wrappingLabel(style.bowColor).toLowerCase()} ${style.bowStyle === 'ribbon' ? 'flat ribbon' : style.bowStyle === 'rosette' ? 'rosette' : 'classic bow'}`;
+}
+
+function wrappingPreview(style) {
+  return `<div class="wrapping-preview-art wrapping-surface paper-${style.paperColor}" role="img" aria-label="${escape(wrappingDescription(style))}">${present(style)}</div><div class="wrapping-preview-caption"><strong>Wrapped appearance</strong><span>Your gift’s first impression.</span></div>`;
+}
+
+function wrappingPicker() {
+  const style = resolveWrapping(drafts.gift.wrapping);
+  const fields = [['paperColor', 'Paper color'], ['pattern', 'Paper pattern'], ['bowStyle', 'Bow style'], ['bowColor', 'Bow color']];
+  return `<fieldset class="wrapping-picker" aria-describedby="wrapping-help"${disabled(busy)}><legend>Dress up your gift</legend><div class="wrapping-preview" data-wrapping-preview>${wrappingPreview(style)}</div><div class="wrapping-controls">${fields.map(([key, label]) => `<label class="field"><span>${label}</span><select name="wrapping-${key}" data-wrapping-key="${key}">${WRAPPING_OPTIONS[key].map(id => `<option value="${id}"${style[key] === id ? ' selected' : ''}>${wrappingLabel(id)}</option>`).join('')}</select></label>`).join('')}</div><button type="button" class="text-button wrapping-surprise" data-action="surprise-wrapping"${disabled(busy)}>${icon('refresh')} Surprise me</button><p id="wrapping-help" class="wrapping-help">Everyone can see the wrapping. Your gift details and photo stay hidden until it’s opened.</p></fieldset>`;
+}
+
+function updateWrappingPreview() {
+  const preview = app.querySelector('[data-wrapping-preview]');
+  if (preview) preview.innerHTML = wrappingPreview(resolveWrapping(drafts.gift.wrapping));
+}
+
+function updateWrappingField(field) {
+  const key = field.dataset.wrappingKey;
+  if (!Object.hasOwn(WRAPPING_OPTIONS, key) || busy) return;
+  drafts.gift.wrapping = resolveWrapping({...resolveWrapping(drafts.gift.wrapping), [key]:field.value});
+  updateWrappingPreview();
+}
+
 function giftFormPanel() {
-  return `<section class="panel gift-form-panel"><div class="panel-title"><h2>${state.myGift ? 'Your gift, under wraps.' : 'What’s in your wrapping?'}</h2><span class="badge badge-green">${icon('lock')} Only you</span></div><p class="panel-subtitle">A little description goes a long way. Keep the surprise here.</p><form id="gift-form" data-form="gift"><label class="field"><span>Gift name</span><input name="title" required maxlength="120" placeholder="The thing everyone will want to steal" value="${value('gift','title')}"></label><label class="field"><span>A little about it <span class="muted">(optional)</span></span><textarea name="description" maxlength="1000" rows="3" placeholder="What makes it special?">${value('gift','description')}</textarea></label><label class="field"><span>Gift link <span class="muted">(optional)</span></span><input name="url" type="url" maxlength="2000" placeholder="https://…" value="${value('gift','url')}"></label>${photoField()}<button class="btn btn-primary btn-full" type="submit"${disabled(busy || photoWorking || connection === 'offline')}>${icon('gift')}${busy ? 'Wrapping it up…' : state.myGift ? 'Save gift changes' : 'Wrap my gift'}</button></form><p class="gift-form-note">${icon('lock')} Hidden from everyone else until it’s opened.</p></section>`;
+  return `<section class="panel gift-form-panel"><div class="panel-title"><h2>${state.myGift ? 'Your gift, under wraps.' : 'What’s in your wrapping?'}</h2><span class="badge badge-green">${icon('lock')} Private details</span></div><p class="panel-subtitle">A little description goes a long way. Keep the surprise here.</p><form id="gift-form" data-form="gift"><label class="field"><span>Gift name</span><input name="title" required maxlength="120" placeholder="The thing everyone will want to steal" value="${value('gift','title')}"></label><label class="field"><span>A little about it <span class="muted">(optional)</span></span><textarea name="description" maxlength="1000" rows="3" placeholder="What makes it special?">${value('gift','description')}</textarea></label><label class="field"><span>Gift link <span class="muted">(optional)</span></span><input name="url" type="url" maxlength="2000" placeholder="https://…" value="${value('gift','url')}"></label>${photoField()}${wrappingPicker()}<button class="btn btn-primary btn-full" type="submit"${disabled(busy || photoWorking || connection === 'offline')}>${icon('gift')}${busy ? 'Wrapping it up…' : state.myGift ? 'Save gift changes' : 'Wrap my gift'}</button></form><p class="gift-form-note">${icon('lock')} Your gift details and photo are hidden until it’s opened.</p></section>`;
 }
 
 function lobby() {
@@ -240,13 +278,14 @@ function giftCard(gift, index) {
   const canOpen = canAct() && state.phase === 'playing' && !opened;
   const canSteal = giftCanSteal(gift);
   const url = safeUrl(gift.url);
+  const wrapping = resolveWrapping(gift.wrapping, index);
   let status = !opened ? 'A surprise worth waiting for.' : gift.locked ? 'Safe from stealing' : gift.ownerId === state.myId ? 'This one is yours' : 'Waiting for your turn';
   if (state.paused) status = 'Party paused';
   if (state.phase === 'playing' && gift.id === state.blockedGiftId && canAct()) status = 'No immediate steal-back';
   if (state.phase === 'final' && gift.ownerId === state.activePlayerId) status = 'The first player’s gift';
   if (state.phase === 'chaos' && gift.ownerId === state.activePlayerId) status = 'This gift will be swapped';
   if (state.phase === 'chaos' && gift.locked) status = 'Locked · this holder is finished';
-  return `<article class="gift-card ${(canOpen || canSteal) ? 'available' : ''}"><div class="gift-art pattern${index % 6}">${known ? photoView.markup(gift.imageUrl, gift.title, { lazy: true }) : present()}<span class="gift-number">GIFT ${String(index + 1).padStart(2,'0')}</span>${gift.locked ? `<span class="gift-lock" title="This gift is locked">${icon('lock')}</span>` : ''}</div><div class="gift-info">${known ? `<h3>${escape(gift.title)}</h3>` : ''}<p class="gift-owner">${icon(opened ? 'users' : 'gift')}${opened ? `With ${escape(playerName(gift.ownerId))}` : known ? 'Previously revealed · back in the pile' : 'Still under wraps'}</p>${known && gift.description ? `<p class="gift-description">${escape(gift.description)}</p>` : ''}${opened ? `<div class="gift-meta"><span>${gift.stealCount}/${state.rules.maxSteals} steals</span><span class="steal-dots" aria-hidden="true">${Array.from({length:state.rules.maxSteals},(_,i)=>`<i class="${i < gift.stealCount ? 'used' : ''}"></i>`).join('')}</span>${url ? `<a class="gift-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View gift ${icon('external')}</a>` : ''}</div>` : ''}${canOpen ? `<button class="btn btn-primary" data-action="open" data-id="${escape(gift.id)}">${icon('gift')} Unwrap this one</button>` : canSteal ? `<button class="btn btn-secondary" data-action="steal" data-id="${escape(gift.id)}">${icon('swap')} ${state.phase === 'final' || state.phase === 'chaos' ? 'Swap for this gift' : 'Make a steal'}</button>` : `<p class="gift-status">${escape(status)}</p>`}</div></article>`;
+  return `<article class="gift-card ${(canOpen || canSteal) ? 'available' : ''}"><div class="gift-art pattern${index % 6} wrapping-surface paper-${wrapping.paperColor}">${known ? photoView.markup(gift.imageUrl, gift.title, { lazy: true }) : present(wrapping, index)}<span class="gift-number">GIFT ${String(index + 1).padStart(2,'0')}</span>${gift.locked ? `<span class="gift-lock" title="This gift is locked">${icon('lock')}</span>` : ''}</div><div class="gift-info">${known ? `<h3>${escape(gift.title)}</h3>` : ''}<p class="gift-owner">${icon(opened ? 'users' : 'gift')}${opened ? `With ${escape(playerName(gift.ownerId))}` : known ? 'Previously revealed · back in the pile' : 'Still under wraps'}</p>${known && gift.description ? `<p class="gift-description">${escape(gift.description)}</p>` : ''}${opened ? `<div class="gift-meta"><span>${gift.stealCount}/${state.rules.maxSteals} steals</span><span class="steal-dots" aria-hidden="true">${Array.from({length:state.rules.maxSteals},(_,i)=>`<i class="${i < gift.stealCount ? 'used' : ''}"></i>`).join('')}</span>${url ? `<a class="gift-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View gift ${icon('external')}</a>` : ''}</div>` : ''}${canOpen ? `<button class="btn btn-primary" data-action="open" data-id="${escape(gift.id)}">${icon('gift')} Unwrap this one</button>` : canSteal ? `<button class="btn btn-secondary" data-action="steal" data-id="${escape(gift.id)}">${icon('swap')} ${state.phase === 'final' || state.phase === 'chaos' ? 'Swap for this gift' : 'Make a steal'}</button>` : `<p class="gift-status">${escape(status)}</p>`}</div></article>`;
 }
 
 function giftEmoji(title = '') {
@@ -335,7 +374,8 @@ function acceptState(next) {
   if (giftDraftRoom !== next.id) {
     clearSelectedPhoto();
     giftDraftRoom = next.id;
-    drafts.gift = { title: next.myGift?.title || '', description: next.myGift?.description || '', url: next.myGift?.url || '', imageUrl: next.myGift?.imageUrl || '' };
+    const giftIndex = next.myGift ? Math.max(0, next.gifts.findIndex(gift => gift.id === next.myGift.id)) : next.gifts.length;
+    drafts.gift = { title: next.myGift?.title || '', description: next.myGift?.description || '', url: next.myGift?.url || '', imageUrl: next.myGift?.imageUrl || '', wrapping: resolveWrapping(next.myGift?.wrapping, giftIndex) };
   }
   giftReveal.update(state, next);
   state = next;
@@ -411,9 +451,9 @@ function makePractice(mode = practiceMode) {
   const chaos = mode === 'chaos';
   let game = createGame({id:chaos ? 'practice-chaos' : 'practice',title:chaos ? 'The merry little Chaos party' : 'The very merry practice party',hostId:'you',hostName:'You',rules:{maxSteals:3,finishMode:chaos ? 'chaos' : 'classic',finalSwap:!chaos}});
   const players = [{id:'you',name:'You',title:'A very good coffee kit',description:'Fresh beans and a little morning ritual.'},{id:'morgan',name:'Morgan',title:'The coziest throw blanket',description:'For rainy Sundays and one more episode.'},{id:'sam',name:'Sam',title:'A tiny desk plant',description:'A little green company for your workday.'},{id:'riley',name:'Riley',title:'The just-one-more puzzle',description:'A thousand little pieces of a very good evening.'},{id:'jordan',name:'Jordan',title:'A golden-hour candle',description:'Warm cedar, a little citrus, and instant calm.'}];
-  for (const p of players) {
+  for (const [index, p] of players.entries()) {
     if (p.id !== 'you') game = applyAction(game,'you',{type:'join',playerId:p.id,name:p.name});
-    game = applyAction(game,p.id,{type:'gift',title:p.title,description:p.description,url:'',imageUrl:''});
+    game = applyAction(game,p.id,{type:'gift',title:p.title,description:p.description,url:'',imageUrl:'',wrapping:resolveWrapping(undefined,index)});
   }
   game = applyAction(game,'you',{type:'start'},{shuffle:items=>items});
   if (chaos) {
@@ -629,6 +669,7 @@ async function exportResults() {
 
 document.addEventListener('input',event=>{
   const field=event.target; const form=field.form?.dataset.form;
+  if (form === 'gift' && field.dataset.wrappingKey) { updateWrappingField(field); return; }
   if (field.type === 'file') return;
   if (form === 'gift' && field.name === 'imageUrl') clearSelectedPhoto();
   if(form && field.name) { drafts[form] ||= {};drafts[form][field.name]=field.type==='checkbox'?field.checked:field.value; }
@@ -636,6 +677,7 @@ document.addEventListener('input',event=>{
 });
 document.addEventListener('change',event=>{
   const field=event.target;const form=field.form?.dataset.form;
+  if (form === 'gift' && field.dataset.wrappingKey) { updateWrappingField(field); return; }
   if (form === 'gift' && field.type === 'file') { void selectPhoto(field.files?.[0]); return; }
   if(form && field.name) { drafts[form] ||= {};drafts[form][field.name]=field.type==='checkbox'?field.checked:field.value; }
   if(form==='hostRecovery') hostRecoveryRequestId=null;
@@ -666,6 +708,14 @@ document.addEventListener('click',async event=>{
   }
   if(action==='dismiss-error'){error='';render();return;}
   if(action==='remove-photo'){if(busy || photoWorking)return;clearSelectedPhoto();drafts.gift.imageUrl='';render();return;}
+  if(action==='surprise-wrapping'){
+    if(busy || state?.phase!=='lobby')return;
+    drafts.gift.wrapping=Object.fromEntries(Object.entries(WRAPPING_OPTIONS).map(([key,options])=>[key,options[Math.floor(Math.random()*options.length)]]));
+    for(const field of app.querySelectorAll('[data-wrapping-key]'))field.value=drafts.gift.wrapping[field.dataset.wrappingKey];
+    updateWrappingPreview();
+    toast('A fresh look. Save your gift when you’re ready.');
+    return;
+  }
   if(action==='rules'){rulesModal();return;}
   if(action==='host-recovery-help'){
     showModal('Your host seat can move with you.',`<p>On another browser, open the home screen and choose <strong>Recover host access</strong>. Enter this party code, your private host access key, and the party codeword.</p><code class="recovery-code">${escape(roomId)}</code><p>Your game and guests stay in place. Recovering signs out your previous host browser, so only recover when you want to move your host seat.</p>`,`<button class="btn btn-primary" data-action="close-modal">Got it</button>`);

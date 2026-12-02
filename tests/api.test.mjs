@@ -630,6 +630,49 @@ test('a failed local disk write restores the previous in-memory room and rate st
   assert.deepEqual(await store.getRoom('one'), original);
 });
 
+test('custom wrapping survives API edits and restart, then follows the shared opening for every viewer', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'white-elephant-wrapping-api-'));
+  const wrapping = { paperColor: 'lavender', pattern: 'stars', bowStyle: 'rosette', bowColor: 'gold' };
+  try {
+    const path = join(directory, 'rooms.json');
+    const first = harness({ store: await FileStore.open(path), now: () => 10000 });
+    const host = await create(first);
+    const player = await guest(first, host);
+    assert.equal((await act(first, host, { type: 'gift', title: 'Secret coffee', imageUrl: 'https://example.com/secret.png', wrapping })).status, 200);
+    assert.equal((await act(first, player, { type: 'gift', title: 'Guest gift' })).status, 200);
+    // An older client can edit the description without erasing chosen wrapping.
+    assert.equal((await act(first, host, { type: 'gift', title: 'Secret coffee', description: 'Updated privately' })).status, 200);
+    const second = harness({ store: await FileStore.open(path), now: () => 10000 });
+    const owner = await state(second, host);
+    assert.deepEqual(owner.myGift.wrapping, wrapping);
+    const guestView = await state(second, player);
+    const concealed = guestView.gifts.find(gift => gift.id === owner.myGift.id);
+    assert.deepEqual(concealed.wrapping, wrapping);
+    assert.equal(concealed.title, null); assert.equal(concealed.description, null);
+    assert.equal(concealed.imageUrl, null); assert.equal(concealed.submittedBy, null);
+    const invalid = await act(second, host, { type: 'gift', title: 'Rejected edit', wrapping: { ...wrapping, paperColor: 'url(https://example.com/tracker)' } });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual((await state(second, host)).myGift.wrapping, wrapping);
+    await act(second, host, { type: 'start' });
+    const opened = await act(second, host, { type: 'open', giftId: owner.myGift.id }, { wait: false });
+    assert.equal(opened.status, 200);
+    assert.deepEqual(opened.data.state.presentation.event.gift.wrapping, wrapping);
+    const restarted = harness({ store: await FileStore.open(path), now: () => 10000 });
+    const watching = await state(restarted, player);
+    assert.deepEqual(watching.presentation.event.gift.wrapping, wrapping);
+    assert.equal(watching.presentation.id, opened.data.state.presentation.id);
+    assert.deepEqual(watching.gifts.find(gift => gift.id === owner.myGift.id).wrapping, wrapping);
+    restarted.advanceTo(watching.presentation.endsAt);
+    await act(restarted, host, { type: 'undo' });
+    assert.deepEqual((await state(restarted, player)).gifts.find(gift => gift.id === owner.myGift.id).wrapping, wrapping);
+  } finally {
+    const target = resolve(directory);
+    assert.ok(target.startsWith(resolve(tmpdir()) + sep));
+    assert.ok(target.split(sep).at(-1).startsWith('white-elephant-wrapping-api-'));
+    await rm(target, { recursive: true, force: true });
+  }
+});
+
 test('local file storage survives a server restart with sessions and revision intact', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'white-elephant-api-'));
   try {
