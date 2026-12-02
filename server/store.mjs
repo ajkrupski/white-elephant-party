@@ -48,6 +48,37 @@ export class D1Store {
     return result.results;
   }
 
+  async listSwapMetadata({ now, organizerId, before = null, limit = 51 }) {
+    const clauses = ['expires_at > ?'];
+    const values = [now];
+    if (organizerId === null) clauses.push("json_extract(payload, '$.organizerId') IS NULL");
+    else if (organizerId !== undefined) {
+      clauses.push("json_extract(payload, '$.organizerId') = ?");
+      values.push(organizerId);
+    }
+    if (before) {
+      clauses.push("(COALESCE(json_extract(payload, '$.createdAt'), 0) < ? OR (COALESCE(json_extract(payload, '$.createdAt'), 0) = ? AND id < ?))");
+      values.push(before.createdAt, before.createdAt, before.id);
+    }
+    values.push(Math.max(1, Math.min(51, Number.isInteger(limit) ? limit : 51)));
+    // Project only bounded metadata in SQLite; room JSON, gifts, credentials,
+    // histories and photo records never leave the database for this list.
+    const sql = `SELECT id,
+      substr(json_extract(payload, '$.game.title'), 1, 80) AS title,
+      json_extract(payload, '$.organizerId') AS organizerId,
+      COALESCE(json_extract(payload, '$.createdAt'), 0) AS createdAt,
+      expires_at AS expiresAt,
+      substr(json_extract(payload, '$.game.phase'), 1, 16) AS phase,
+      COALESCE(json_extract(payload, '$.game.paused'), 0) AS paused,
+      COALESCE(json_array_length(payload, '$.game.players'), 0) AS playerCount,
+      COALESCE(json_array_length(payload, '$.game.gifts'), 0) AS giftCount,
+      json_extract(payload, '$.presentation.endsAt') AS presentationEndsAt
+      FROM rooms WHERE ${clauses.join(' AND ')}
+      ORDER BY createdAt DESC, id DESC LIMIT ?`;
+    const result = await this.db.prepare(sql).bind(...values).all();
+    return result.results;
+  }
+
   async createOrganizer(organizer) {
     // Unique request IDs make concurrent creation retries converge on one code.
     // The count guard bounds the complete admin list, including revoked history.
@@ -105,6 +136,20 @@ export class MemoryStore {
   async getOrganizerByRequestId(requestId) { return structuredClone([...this.organizers.values()].find(value => value.requestId === requestId) ?? null); }
   async getOrganizerByCodeHash(hash) { return structuredClone([...this.organizers.values()].find(value => value.codeHash === hash) ?? null); }
   async listOrganizers() { return structuredClone([...this.organizers.values()].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id)).slice(0, 1000)); }
+  async listSwapMetadata({ now, organizerId, before = null, limit = 51 }) {
+    return [...this.rooms.values()]
+      .filter(room => room.expiresAt > now && (organizerId === undefined || (room.organizerId ?? null) === organizerId))
+      .filter(room => !before || (room.createdAt ?? 0) < before.createdAt || ((room.createdAt ?? 0) === before.createdAt && room.id < before.id))
+      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || (a.id === b.id ? 0 : a.id > b.id ? -1 : 1))
+      .slice(0, Math.max(1, Math.min(51, Number.isInteger(limit) ? limit : 51)))
+      .map(room => ({
+        id: room.id, title: room.game.title.slice(0, 80), organizerId: room.organizerId ?? null,
+        createdAt: room.createdAt ?? 0, expiresAt: room.expiresAt,
+        phase: room.game.phase.slice(0, 16), paused: Boolean(room.game.paused),
+        playerCount: room.game.players.length, giftCount: room.game.gifts.length,
+        presentationEndsAt: room.presentation?.endsAt ?? null,
+      }));
+  }
   async createOrganizer(organizer) {
     if (this.organizers.size >= 1000 || this.organizers.has(organizer.id)
       || [...this.organizers.values()].some(value => value.requestId === organizer.requestId || value.codeHash === organizer.codeHash)) return false;

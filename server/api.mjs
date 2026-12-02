@@ -171,12 +171,78 @@ function csvCell(value) {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
+function finishedResultsCsv(room, now) {
+  if (room.game.phase !== 'finished') throw new ApiError('not_finished', 'Results can be exported after the party finishes.', 409);
+  if (presentationActive(room.presentation, now)) throw new ApiError('presentation_in_progress', 'Wait for the last gift to finish changing hands.', 409);
+  // Reading the host's public projection does not issue or rotate a session.
+  const state = publicState(room, room.game.hostId, now);
+  const rows = [['Gift', 'Given by', 'Won by', 'Gift link'], ...state.results.map(result => [result.title, result.giverName, result.winnerName, result.url])];
+  return new Response('\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n', {
+    headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="white-elephant-results.csv"' },
+  });
+}
+
+function swapScope(organizerId) { return organizerId === undefined ? 'all' : organizerId === null ? 'master' : organizerId; }
+function encodeSwapCursor(row, organizerId) {
+  return btoa(JSON.stringify([1, row.createdAt, row.id, swapScope(organizerId)]))
+    .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+function decodeSwapCursor(value, organizerId) {
+  if (value === undefined) return null;
+  try {
+    if (typeof value !== 'string' || value.length > 256 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
+    const decoded = JSON.parse(atob(value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - value.length % 4) % 4)));
+    if (!Array.isArray(decoded) || decoded.length !== 4 || decoded[0] !== 1
+      || !Number.isSafeInteger(decoded[1]) || decoded[1] < 0
+      || typeof decoded[2] !== 'string' || !/^[a-f0-9]{24}$/.test(decoded[2])
+      || decoded[3] !== swapScope(organizerId)) throw new Error();
+    const before = { createdAt: decoded[1], id: decoded[2] };
+    if (encodeSwapCursor(before, organizerId) !== value) throw new Error();
+    return before;
+  } catch { throw new ApiError('invalid_cursor', 'This swap-list cursor is invalid. Refresh the list to start again.'); }
+}
+
+function publicSwap(row, now) {
+  let status;
+  if (row.phase === 'finished') status = Number(row.presentationEndsAt) > now ? 'finishing' : 'complete';
+  else if (row.paused) status = 'paused';
+  else status = ({ lobby: 'waiting', playing: 'playing', final: 'final', chaos: 'chaos' })[row.phase] || 'waiting';
+  return {
+    id: row.id, title: row.title, organizerId: row.organizerId ?? null,
+    createdAt: row.createdAt, expiresAt: row.expiresAt, phase: row.phase,
+    paused: Boolean(row.paused), playerCount: row.playerCount, giftCount: row.giftCount,
+    status, canExport: status === 'complete',
+  };
+}
+
 async function route(request, { store, env, now, engineContext }) {
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/$/, '');
   if (pathname === '/api/health' && request.method === 'GET') return json({ ok: true });
   if (!store) throw new ApiError('service_unavailable', 'Game storage is not configured yet.', 503);
   const ip = await digest(request.headers.get('cf-connecting-ip') || 'unavailable');
+
+  const swapsEndpoint = /^\/api\/organizers\/swaps(?:\/([a-f0-9]{24})\/export)?$/.exec(pathname);
+  if (swapsEndpoint) {
+    if (request.method !== 'POST') throw new ApiError('method_not_allowed', 'Use a JSON POST request for swap administration.', 405);
+    await limit(store, `organizer-admin:${ip}`, 600_000, 60, now);
+    const body = await readJson(request);
+    await requireMaster(env, body.masterCode);
+    if (swapsEndpoint[1]) {
+      const room = await store.getRoom(swapsEndpoint[1]);
+      if (!room || room.expiresAt <= now) throw new ApiError('not_found', 'This party does not exist or has expired.', 404);
+      return finishedResultsCsv(room, now);
+    }
+    const organizerId = body.organizerId;
+    if (Object.hasOwn(body, 'organizerId') && organizerId !== null
+      && (typeof organizerId !== 'string' || !/^[a-f0-9]{24}$/.test(organizerId))) {
+      throw new ApiError('invalid_organizer', 'Choose a valid organizer group.');
+    }
+    const before = decodeSwapCursor(body.cursor, organizerId);
+    const rows = await store.listSwapMetadata({ now, organizerId, before, limit: 51 });
+    const page = rows.slice(0, 50);
+    return json({ swaps: page.map(row => publicSwap(row, now)), nextCursor: rows.length > 50 ? encodeSwapCursor(page.at(-1), organizerId) : null });
+  }
 
   const organizerEndpoint = /^\/api\/organizers\/(list|create|([a-f0-9]{24})\/revoke)$/.exec(pathname);
   if (organizerEndpoint) {
@@ -428,13 +494,7 @@ async function route(request, { store, env, now, engineContext }) {
 
   if (resource === 'export' && request.method === 'GET') {
     if (auth.playerId !== room.game.hostId) throw new ApiError('forbidden', 'Only the host can export the results.', 403);
-    if (room.game.phase !== 'finished') throw new ApiError('not_finished', 'Results can be exported after the party finishes.', 409);
-    if (presentationActive(room.presentation, now)) throw new ApiError('presentation_in_progress', 'Wait for the last gift to finish changing hands.', 409);
-    const state = publicState(room, auth.playerId, now);
-    const rows = [['Gift', 'Given by', 'Won by', 'Gift link'], ...state.results.map(result => [result.title, result.giverName, result.winnerName, result.url])];
-    return new Response('\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n', {
-      headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="white-elephant-results.csv"' },
-    });
+    return finishedResultsCsv(room, now);
   }
 
   if (resource === 'actions' && request.method === 'POST') {

@@ -22,6 +22,8 @@ An organizer code can create multiple parties and recover its own parties with t
 
 Revoking a code blocks new parties and host recovery with that code. Existing host and guest sessions keep working, so revocation does not interrupt a live exchange. The owner can still recover those parties with the master code. Lost codes cannot be retrieved from the organizer list: revoke the lost code and generate a replacement for future parties; use master recovery for existing ones.
 
+The private organizer tools also list swaps, including those created with the master code and with revoked organizer codes. Filter by organizer or choose **View swaps** beside a code to see its parties and their progress. Use **Refresh swaps** for the latest status. Completed swaps have a **Download CSV** button with each gift, giver, recipient, and gift link. This does not recover or replace the host's session. Swaps remain available for the normal 90-day room lifetime; download results before expiry if you need to keep them longer.
+
 ## Included
 
 - 2–50 participants per room; browser session remembered across refreshes.

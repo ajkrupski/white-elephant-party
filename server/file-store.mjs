@@ -75,6 +75,7 @@ export class FileStore extends MemoryStore {
   async getOrganizerByRequestId(id) { await this.queue; return super.getOrganizerByRequestId(id); }
   async getOrganizerByCodeHash(hash) { await this.queue; return super.getOrganizerByCodeHash(hash); }
   async listOrganizers() { await this.queue; return super.listOrganizers(); }
+  async listSwapMetadata(options) { await this.queue; return super.listSwapMetadata(options); }
   async createOrganizer(organizer) {
     return this.locked(async () => {
       const result = await super.createOrganizer(organizer);

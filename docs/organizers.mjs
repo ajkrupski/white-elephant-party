@@ -15,6 +15,16 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
   let pendingCreate = null;
   let confirmation = null;
   let copyNote = '';
+  let swaps = [];
+  let swapFilter = 'all';
+  let swapCursor = null;
+  let swapsLoaded = false;
+  let swapsBusy = false;
+  let swapsError = '';
+  let swapsGeneration = 0;
+  let swapsController = null;
+  const downloading = new Set();
+  const downloadUrls = new Map();
   const requests = new Set();
 
   const icon = name => `<svg class="org-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${({
@@ -25,6 +35,7 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
     close:'<path d="m6 6 12 12M6 18 18 6"/>',
     refresh:'<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-2l2 3M4 16l2 3a7 7 0 0 0 12-2"/>',
     check:'<path d="m5 12 4 4L19 6"/>',
+    download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
   })[name] || ''}</svg>`;
   const isRevoked = organizer => organizer.revokedAt !== null && organizer.revokedAt !== undefined && organizer.revokedAt !== '';
   const disabled = condition => condition ? ' disabled' : '';
@@ -60,11 +71,28 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
   function listMarkup() {
     const activeCount = organizers.filter(organizer => !isRevoked(organizer)).length;
     const ordered = [...organizers].sort((a,b) => Number(isRevoked(a)) - Number(isRevoked(b)) || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    return `<section class="org-list-panel"><div class="org-section-heading"><div><h2>Your organizers</h2><p>${activeCount} active ${activeCount === 1 ? 'code' : 'codes'} · ${organizers.length - activeCount} revoked</p></div><button type="button" class="org-button org-button-secondary org-button-compact" data-organizer-action="refresh"${disabled(Boolean(busy))}>${icon('refresh')} ${busy === 'list' ? 'Refreshing…' : 'Refresh list'}</button></div>${ordered.length ? `<ul class="org-list">${ordered.map(organizer => `<li class="org-person ${isRevoked(organizer) ? 'org-person-revoked' : ''}"><div class="org-person-symbol">${icon('key')}</div><div class="org-person-details"><h3>${escape(organizer.label)}</h3><p>Created ${escape(formatDate(organizer.createdAt))}${isRevoked(organizer) ? ` · Revoked ${escape(formatDate(organizer.revokedAt))}` : ''}</p></div><div class="org-person-actions"><span class="org-status ${isRevoked(organizer) ? 'org-status-revoked' : 'org-status-active'}">${isRevoked(organizer) ? 'Revoked' : 'Active'}</span>${!isRevoked(organizer) ? `<button type="button" class="org-button org-button-revoke org-button-compact" data-organizer-action="revoke" data-organizer-id="${escape(organizer.id)}" data-organizer-focus="revoke-${escape(organizer.id)}" aria-label="Revoke code for ${escape(organizer.label)}"${disabled(Boolean(busy))}>Revoke</button>` : ''}</div></li>`).join('')}</ul>` : '<div class="org-empty"><p>No organizers yet.</p><span>Create a named code to give someone permission to host.</span></div>'}<p class="org-list-note">Host codes are hidden here. If a code is lost, revoke it and create a replacement.</p></section>`;
+    return `<section class="org-list-panel"><div class="org-section-heading"><div><h2>Your organizers</h2><p>${activeCount} active ${activeCount === 1 ? 'code' : 'codes'} · ${organizers.length - activeCount} revoked</p></div><button type="button" class="org-button org-button-secondary org-button-compact" data-organizer-action="refresh"${disabled(Boolean(busy))}>${icon('refresh')} ${busy === 'list' ? 'Refreshing…' : 'Refresh list'}</button></div>${ordered.length ? `<ul class="org-list">${ordered.map(organizer => `<li class="org-person ${isRevoked(organizer) ? 'org-person-revoked' : ''}"><div class="org-person-symbol">${icon('key')}</div><div class="org-person-details"><h3>${escape(organizer.label)}</h3><p>Created ${escape(formatDate(organizer.createdAt))}${isRevoked(organizer) ? ` · Revoked ${escape(formatDate(organizer.revokedAt))}` : ''}</p></div><div class="org-person-actions"><span class="org-status ${isRevoked(organizer) ? 'org-status-revoked' : 'org-status-active'}">${isRevoked(organizer) ? 'Revoked' : 'Active'}</span><button type="button" class="org-button org-button-secondary org-button-compact" data-organizer-action="view-swaps" data-organizer-id="${escape(organizer.id)}" aria-label="View swaps for ${escape(organizer.label)}">View swaps</button>${!isRevoked(organizer) ? `<button type="button" class="org-button org-button-revoke org-button-compact" data-organizer-action="revoke" data-organizer-id="${escape(organizer.id)}" data-organizer-focus="revoke-${escape(organizer.id)}" aria-label="Revoke code for ${escape(organizer.label)}"${disabled(Boolean(busy))}>Revoke</button>` : ''}</div></li>`).join('')}</ul>` : '<div class="org-empty"><p>No organizers yet.</p><span>Create a named code to give someone permission to host.</span></div>'}<p class="org-list-note">Host codes are hidden here. If a code is lost, revoke it and create a replacement.</p></section>`;
+  }
+
+  function swapOrganizerName(organizerId) {
+    if (organizerId === null || organizerId === undefined) return 'My own swaps';
+    const organizer = organizers.find(item => item.id === organizerId);
+    return organizer ? `${organizer.label}${isRevoked(organizer) ? ' · code revoked' : ''}` : 'Organizer unavailable';
+  }
+
+  function swapsMarkup() {
+    const statuses = { waiting:'Waiting for gifts', playing:'In progress', final:'Final swap', chaos:'Chaos finish', paused:'Paused', finishing:'Finishing up', complete:'Complete' };
+    const ordered = [...organizers].sort((a,b) => a.label.localeCompare(b.label));
+    return `<section class="org-swaps-panel" aria-labelledby="org-swaps-title"><div class="org-section-heading"><div><h2 id="org-swaps-title">Your swaps</h2><p>One host code can host multiple swaps. Swaps are retained for 90 days.</p></div><button type="button" class="org-button org-button-secondary" data-organizer-action="refresh-swaps" data-organizer-focus="refresh-swaps"${disabled(swapsBusy)}>${icon('refresh')} ${swapsBusy ? 'Refreshing…' : 'Refresh swaps'}</button></div><div class="org-swaps-toolbar"><label class="org-field org-swaps-filter"><span>Show swaps for</span><select data-organizer-filter="swaps" data-organizer-focus="swap-filter"><option value="all"${swapFilter === 'all' ? ' selected' : ''}>All organizers</option><option value="master"${swapFilter === 'master' ? ' selected' : ''}>My own swaps</option>${ordered.map(organizer => `<option value="organizer:${escape(organizer.id)}"${swapFilter === `organizer:${organizer.id}` ? ' selected' : ''}>${escape(organizer.label)}${isRevoked(organizer) ? ' (revoked)' : ''}</option>`).join('')}</select></label><p class="org-swaps-count" role="status">${swapsBusy ? 'Updating swap statuses…' : swapsLoaded ? `Showing ${swaps.length} ${swaps.length === 1 ? 'swap' : 'swaps'}${swapCursor ? ' · more available' : ''}` : 'Swap statuses will appear here.'}</p></div>${swapsError ? `<div class="org-error" role="alert"><p>${escape(swapsError)}</p><button type="button" class="org-icon-button" data-organizer-action="dismiss-swaps-error" aria-label="Dismiss swap error">${icon('close')}</button></div>` : ''}${swaps.length ? `<ul class="org-swaps-list">${swaps.map(swap => {
+      const status = swap.status === 'waiting' && swap.playerCount >= 2 && swap.giftCount === swap.playerCount
+        ? 'Ready to start' : statuses[swap.status] || (swap.paused ? statuses.paused : 'Status unavailable');
+      const statusStyle = swap.status === 'complete' ? 'complete' : swap.status === 'paused' ? 'paused' : 'active';
+      return `<li class="org-swap-row"><div class="org-swap-info"><h3>${escape(swap.title)}</h3><p>${escape(swapOrganizerName(swap.organizerId))}</p><dl class="org-swap-dates"><div><dt>Created</dt><dd>${escape(formatDate(swap.createdAt))}</dd></div><div><dt>Expires</dt><dd>${escape(formatDate(swap.expiresAt))}</dd></div></dl></div><div class="org-swap-state"><span class="org-status org-swap-status-${statusStyle}">${escape(status)}</span><p>${escape(swap.playerCount)} ${swap.playerCount === 1 ? 'person' : 'people'} · ${escape(swap.giftCount)} ${swap.giftCount === 1 ? 'gift' : 'gifts'}</p></div><div class="org-swap-export">${swap.canExport ? `<button type="button" class="org-button org-button-secondary org-button-compact" data-organizer-action="export-swap" data-organizer-swap-id="${escape(swap.id)}" data-organizer-focus="export-${escape(swap.id)}" aria-label="Download CSV results for ${escape(swap.title)}"${disabled(downloading.has(swap.id))}>${icon('download')} ${downloading.has(swap.id) ? 'Downloading…' : 'Download CSV'}</button>` : '<p>Results available<br>when complete.</p>'}</div></li>`;
+    }).join('')}</ul>` : `<div class="org-empty"><p>${swapsBusy ? 'Finding your swaps…' : swapsLoaded ? 'No swaps for this selection yet.' : 'Your swaps will appear here.'}</p><span>${swapsBusy ? 'Checking the latest saved progress.' : 'Use a host code to create a party, then refresh this list.'}</span></div>`}<div class="org-swaps-footer"><p>Download completed results before a swap expires. My own swaps includes parties created with your master code and earlier parties.</p>${swapCursor ? `<button type="button" class="org-button org-button-secondary" data-organizer-action="more-swaps" data-organizer-focus="more-swaps"${disabled(swapsBusy)}>${swapsBusy ? 'Loading…' : 'Load more swaps'}</button>` : ''}</div></section>`;
   }
 
   function dashboardMarkup() {
-    return `${alertMarkup()}${generatedMarkup()}<div class="org-workspace"><section class="org-create-panel"><span class="org-eyebrow">MAKE ROOM FOR ANOTHER HOST</span><h2>A code with a name.</h2><p>Give each organizer their own code so you can manage access individually.</p><form data-organizer-form="create"><label class="org-field"><span>Organizer name or label</span><input type="text" name="label" required maxlength="80" autocomplete="off" data-organizer-focus="label" value="${escape(label)}" placeholder="e.g. Maya · Design team"${disabled(Boolean(busy))}${pendingCreate?.uncertain ? ' readonly' : ''}><small>A name you’ll recognize. Up to 80 characters.</small></label>${pendingCreate?.uncertain ? '<p class="org-retry-note" role="status">We couldn’t confirm the last request. Retry to retrieve the same host code.</p>' : ''}<button class="org-button org-button-primary org-button-full" type="submit"${disabled(Boolean(busy))}>${icon('plus')}${busy === 'create' ? 'Generating…' : pendingCreate?.uncertain ? 'Retry code generation' : 'Generate host code'}</button></form>${pendingCreate?.uncertain ? '<button type="button" class="org-text-button" data-organizer-action="abandon-request">Start a different request</button>' : ''}<p class="org-footnote">${icon('lock')} Host codes allow new parties and host recovery. Guests still use their party’s codeword.</p></section>${listMarkup()}</div>`;
+    return `${alertMarkup()}${generatedMarkup()}<div class="org-workspace"><section class="org-create-panel"><span class="org-eyebrow">MAKE ROOM FOR ANOTHER HOST</span><h2>A code with a name.</h2><p>Give each organizer their own code so you can manage access individually.</p><form data-organizer-form="create"><label class="org-field"><span>Organizer name or label</span><input type="text" name="label" required maxlength="80" autocomplete="off" data-organizer-focus="label" value="${escape(label)}" placeholder="e.g. Maya · Design team"${disabled(Boolean(busy))}${pendingCreate?.uncertain ? ' readonly' : ''}><small>A name you’ll recognize. Up to 80 characters.</small></label>${pendingCreate?.uncertain ? '<p class="org-retry-note" role="status">We couldn’t confirm the last request. Retry to retrieve the same host code.</p>' : ''}<button class="org-button org-button-primary org-button-full" type="submit"${disabled(Boolean(busy))}>${icon('plus')}${busy === 'create' ? 'Generating…' : pendingCreate?.uncertain ? 'Retry code generation' : 'Generate host code'}</button></form>${pendingCreate?.uncertain ? '<button type="button" class="org-text-button" data-organizer-action="abandon-request">Start a different request</button>' : ''}<p class="org-footnote">${icon('lock')} Host codes allow new parties and host recovery. Guests still use their party’s codeword.</p></section>${listMarkup()}</div>${swapsMarkup()}`;
   }
 
   function dialogMarkup() {
@@ -94,15 +122,24 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
     }
   }
 
-  async function request(path, body) {
-    const controller = new AbortController();
+  async function request(path, body, { controller: providedController, responseType = 'json' } = {}) {
+    const controller = providedController || new AbortController();
     requests.add(controller);
     const timer = setTimeout(() => controller.abort(), 20_000);
     try {
       const response = await fetch(`${base}${path}`, {
-        method:'POST', headers:{ 'Content-Type':'application/json' },
+        method:'POST', headers:{ 'Content-Type':'application/json', ...(responseType === 'blob' ? { Accept:'text/csv' } : {}) },
         body:JSON.stringify(body), signal:controller.signal, cache:'no-store', credentials:'omit', redirect:'error',
       });
+      if (response.ok && responseType === 'blob') {
+        const blob = await response.blob();
+        if (!blob.size || !/^text\/csv(?:;|$)/i.test(blob.type)) {
+          const failure = new Error('The CSV download couldn’t be confirmed. Please try again.');
+          failure.network = true;
+          throw failure;
+        }
+        return blob;
+      }
       let result;
       try { result = await response.json(); }
       catch { const failure = new Error('The server response couldn’t be confirmed. Please try again.'); failure.network = true; throw failure; }
@@ -136,9 +173,110 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
     if (isRevoked(generated.organizer)) copyNote = '';
   }
 
+  function clearDownloads() {
+    for (const [url, timer] of downloadUrls) {
+      clearTimeout(timer);
+      URL.revokeObjectURL(url);
+    }
+    downloadUrls.clear();
+    downloading.clear();
+  }
+
+  function clearSwaps() {
+    swapsGeneration++;
+    swapsController?.abort();
+    swapsController = null;
+    swaps = []; swapFilter = 'all'; swapCursor = null;
+    swapsLoaded = false; swapsBusy = false; swapsError = '';
+    clearDownloads();
+  }
+
+  function normalizeSwaps(result) {
+    if (!Array.isArray(result.swaps) || (result.nextCursor !== null && typeof result.nextCursor !== 'string')) {
+      throw new Error('The swap list couldn’t be loaded. Please try again.');
+    }
+    return {
+      swaps:result.swaps.filter(swap => swap && typeof swap.id === 'string' && typeof swap.title === 'string').map(swap => ({
+        ...swap,
+        playerCount:Number.isInteger(swap.playerCount) && swap.playerCount >= 0 ? swap.playerCount : 0,
+        giftCount:Number.isInteger(swap.giftCount) && swap.giftCount >= 0 ? swap.giftCount : 0,
+        canExport:swap.canExport === true,
+      })),
+      nextCursor:result.nextCursor || null,
+    };
+  }
+
+  async function loadSwaps({ append = false } = {}) {
+    if (!mounted || !unlocked || (append && (swapsBusy || !swapCursor))) return;
+    const epoch = generation;
+    const swapEpoch = ++swapsGeneration;
+    swapsController?.abort();
+    const controller = new AbortController();
+    swapsController = controller;
+    const body = { masterCode };
+    if (swapFilter === 'master') body.organizerId = null;
+    else if (swapFilter.startsWith('organizer:')) body.organizerId = swapFilter.slice(10);
+    if (append) body.cursor = swapCursor;
+    swapsBusy = true; swapsError = ''; render();
+    try {
+      const result = await request('/api/organizers/swaps', body, { controller });
+      if (!current(epoch) || swapEpoch !== swapsGeneration) return;
+      const page = normalizeSwaps(result);
+      swaps = append ? [...new Map([...swaps, ...page.swaps].map(swap => [swap.id,swap])).values()] : page.swaps;
+      swapCursor = page.nextCursor;
+      swapsLoaded = true;
+    } catch (failure) {
+      if (current(epoch) && swapEpoch === swapsGeneration) swapsError = failure.message;
+    } finally {
+      if (current(epoch) && swapEpoch === swapsGeneration) {
+        swapsBusy = false;
+        swapsController = null;
+        render();
+      }
+    }
+  }
+
+  function selectSwapFilter(value, { scroll = false } = {}) {
+    if (!unlocked) return;
+    const valid = value === 'all' || value === 'master' || organizers.some(organizer => value === `organizer:${organizer.id}`);
+    if (!valid) return;
+    if (swapFilter !== value) {
+      swaps = []; swapCursor = null; swapsLoaded = false;
+    }
+    swapFilter = value;
+    void loadSwaps();
+    if (scroll) {
+      root.querySelector('.org-swaps-panel')?.scrollIntoView({ block:'start' });
+      focusControl('swap-filter');
+    }
+  }
+
+  async function exportSwap(swap) {
+    if (!unlocked || !swap?.canExport || downloading.has(swap.id)) return;
+    const epoch = generation;
+    downloading.add(swap.id); swapsError = ''; render();
+    try {
+      const blob = await request(`/api/organizers/swaps/${encodeURIComponent(swap.id)}/export`, { masterCode }, { responseType:'blob' });
+      if (!current(epoch)) return;
+      const url = URL.createObjectURL(blob);
+      const timer = setTimeout(() => { URL.revokeObjectURL(url); downloadUrls.delete(url); }, 2000);
+      downloadUrls.set(url,timer);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      const title = swap.title.replace(/[^a-z0-9]+/gi,'-').replace(/^-|-$/g,'').slice(0,60) || 'swap';
+      anchor.download = `white-elephant-${title}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      toast('Swap results downloaded.');
+    } catch (failure) { if (current(epoch)) swapsError = failure.message; }
+    finally { if (current(epoch)) { downloading.delete(swap.id); render(); } }
+  }
+
   function lock() {
     generation++;
     for (const controller of requests) controller.abort();
+    clearSwaps();
     masterCode = ''; unlocked = false; organizers = []; generated = null;
     pendingCreate = null; label = ''; busy = ''; error = ''; confirmation = null; copyNote = '';
     render({ focus:'master' });
@@ -160,7 +298,10 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
       if (!current(epoch)) return;
       masterCode = ''; error = failure.message;
     } finally {
-      if (current(epoch)) { busy = ''; render({ focus:unlocked ? 'label' : 'master' }); }
+      if (current(epoch)) {
+        busy = ''; render({ focus:unlocked ? 'label' : 'master' });
+        if (unlocked) void loadSwaps();
+      }
     }
   }
 
@@ -170,7 +311,7 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
     busy = 'list'; error = ''; render();
     try {
       const result = await request('/api/organizers/list', { masterCode });
-      if (current(epoch)) { organizers = normalizeList(result); reconcileGenerated(); }
+      if (current(epoch)) { organizers = normalizeList(result); reconcileGenerated(); void loadSwaps(); }
     } catch (failure) { if (current(epoch)) error = failure.message; }
     finally { if (current(epoch)) { busy = ''; render(); } }
   }
@@ -251,17 +392,28 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
     if (event.target.name === 'label' && !pendingCreate?.uncertain) label = event.target.value;
   }
 
+  function onChange(event) {
+    if (event.target.dataset.organizerFilter !== 'swaps') return;
+    event.stopPropagation();
+    selectSwapFilter(event.target.value);
+  }
+
   function onClick(event) {
     const button = event.target.closest('[data-organizer-action]');
     if (!button || !root.contains(button) || button.disabled) return;
     event.preventDefault(); event.stopPropagation();
     const action = button.dataset.organizerAction;
     if (action === 'dismiss-error') { error = ''; render(); }
+    else if (action === 'dismiss-swaps-error') { swapsError = ''; render(); }
     else if (action === 'lock') {
       if (generated || pendingCreate) { confirmation = { type:'lock' }; render(); } else lock();
     } else if (action === 'copy') void copyCode();
     else if (action === 'dismiss-code') { generated = null; copyNote = ''; render({focus:'label'}); }
     else if (action === 'refresh') void refreshList();
+    else if (action === 'refresh-swaps') void loadSwaps();
+    else if (action === 'more-swaps') void loadSwaps({append:true});
+    else if (action === 'view-swaps') selectSwapFilter(`organizer:${button.dataset.organizerId}`,{scroll:true});
+    else if (action === 'export-swap') void exportSwap(swaps.find(swap => swap.id === button.dataset.organizerSwapId));
     else if (action === 'revoke' && !busy) {
       const organizer = organizers.find(item => item.id === button.dataset.organizerId);
       if (organizer && !isRevoked(organizer)) { confirmation = { type:'revoke', organizer }; render(); }
@@ -286,6 +438,7 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
       mounted = true; generation++;
       root.addEventListener('submit', onSubmit);
       root.addEventListener('input', onInput);
+      root.addEventListener('change', onChange);
       root.addEventListener('click', onClick);
       root.addEventListener('cancel', onCancel, true);
       render();
@@ -294,8 +447,10 @@ export function createOrganizerManager({ root, apiBase = '', escape: escapeText,
       if (!mounted) return;
       mounted = false; generation++;
       for (const controller of requests) controller.abort();
+      clearSwaps();
       root.removeEventListener('submit', onSubmit);
       root.removeEventListener('input', onInput);
+      root.removeEventListener('change', onChange);
       root.removeEventListener('click', onClick);
       root.removeEventListener('cancel', onCancel, true);
       root.querySelector('dialog[open]')?.close();
